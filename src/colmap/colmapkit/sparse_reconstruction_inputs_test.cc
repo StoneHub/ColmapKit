@@ -322,7 +322,8 @@ TEST_F(SparseReconstructionInputsTest,
 
 TEST_F(SparseReconstructionInputsTest, SavesTheModelsPlacedSoFar) {
   const auto snapshots = directory_ / "nested" / "snapshots";
-  const std::string path = snapshots.string();
+  // As Foundation writes the path of a folder.
+  const std::string path = snapshots.string() + "/";
   config_.snapshot_path = path.c_str();
   config_.snapshot_frames_freq = -1;
   ExpectInvalid("snapshot_frames_freq");

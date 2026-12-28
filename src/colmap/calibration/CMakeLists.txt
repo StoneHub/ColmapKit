@@ -14,7 +14,8 @@ COLMAP_ADD_LIBRARY(
         colmap_sensor
         colmap_util
         Eigen3::Eigen
-    PRIVATE_LINK_LIBS
+        # Last, as in the other libraries: on iOS, Ceres brings its own small
+        # glog/logging.h, which must not be found before the real one.
         Ceres::ceres
 )
 

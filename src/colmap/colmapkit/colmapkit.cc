@@ -113,7 +113,13 @@ std::string CStringOrEmpty(const char* value) {
 }
 
 std::filesystem::path PathFromCString(const char* value) {
-  return std::filesystem::path(CStringOrEmpty(value));
+  std::filesystem::path path(CStringOrEmpty(value));
+  // Foundation ends folder paths with a slash. create_directories() reports
+  // such a path as not created.
+  if (!path.has_filename() && path.has_relative_path()) {
+    path = path.parent_path();
+  }
+  return path;
 }
 
 bool ConfigHasField(const ColmapKitSparseReconstructionConfig& config,
