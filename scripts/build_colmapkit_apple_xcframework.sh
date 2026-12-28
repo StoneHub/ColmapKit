@@ -178,7 +178,7 @@ add_notice_input() {
     "$path" >> "$NOTICE_INPUTS_RAW"
 }
 
-add_notice_input "COLMAP/COPYING.txt" "$ROOT_DIR/COPYING.txt"
+add_notice_input "COLMAP/LICENSE" "$ROOT_DIR/LICENSE"
 while IFS= read -r license_path; do
   add_notice_input \
     "COLMAP/${license_path#"$ROOT_DIR/"}" \
