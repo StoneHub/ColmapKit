@@ -320,6 +320,28 @@ TEST_F(SparseReconstructionInputsTest,
   EXPECT_EQ(point.color, Eigen::Vector3ub(200, 100, 50));
 }
 
+TEST_F(SparseReconstructionInputsTest, SavesTheModelsPlacedSoFar) {
+  const auto snapshots = directory_ / "nested" / "snapshots";
+  const std::string path = snapshots.string();
+  config_.snapshot_path = path.c_str();
+  config_.snapshot_frames_freq = -1;
+  ExpectInvalid("snapshot_frames_freq");
+  config_.snapshot_frames_freq = 2;
+
+  ASSERT_EQ(Run(), COLMAPKIT_STATUS_OK) << result_.message;
+  std::vector<std::filesystem::path> saves = GetDirList(snapshots);
+  std::sort(saves.begin(), saves.end());
+  ASSERT_GE(saves.size(), 2u);
+  size_t num_images = 0;
+  for (const auto& save : saves) {
+    Reconstruction model;
+    model.Read(save);
+    EXPECT_GT(model.NumRegImages(), num_images);
+    num_images = model.NumRegImages();
+  }
+  EXPECT_LE(num_images, kNumImages);
+}
+
 TEST_F(SparseReconstructionInputsTest, RejectsUnusableInitialPoses) {
   const std::string path =
       WriteText("poses.txt", names_[0] + " 1 0 0 0 0 0 0\n");

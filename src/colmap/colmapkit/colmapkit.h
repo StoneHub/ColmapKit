@@ -158,6 +158,15 @@ typedef struct ColmapKitSparseReconstructionConfig {
   // listed are registered incrementally. The result keeps the world frame and
   // scale of the listed poses.
   const char* initial_pose_path;
+  // Optional folder, created if needed, for the models placed so far. During
+  // mapping, a new sub-folder with a binary model is written after every
+  // snapshot_frames_freq registered frames (zero: every 10). Names sort by
+  // time. Every snapshot holds the whole model and none is deleted: the caller
+  // can delete older ones from the progress callback, which never runs while a
+  // snapshot is written. With initial_pose_path, snapshots are not yet in the
+  // world frame of the listed poses.
+  const char* snapshot_path;
+  int snapshot_frames_freq;
 } ColmapKitSparseReconstructionConfig;
 
 typedef struct ColmapKitSparseReconstructionResult {

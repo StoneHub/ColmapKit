@@ -31,6 +31,7 @@ void PrintUsage(const char* argv0) {
       << " [--single_camera_per_folder 0|1]"
       << " [--position_prior_path POSITIONS]"
       << " [--initial_pose_path POSES]"
+      << " [--snapshot_path DIR] [--snapshot_frames_freq N]"
       << " [--sequential_overlap N]"
       << " [--num_threads N]"
       << " [--extraction_num_threads N]"
@@ -194,6 +195,8 @@ int main(int argc, char** argv) {
     config.match_list_path = OptionalCString(args, "match_list_path");
     config.position_prior_path = OptionalCString(args, "position_prior_path");
     config.initial_pose_path = OptionalCString(args, "initial_pose_path");
+    config.snapshot_path = OptionalCString(args, "snapshot_path");
+    config.snapshot_frames_freq = OptionalInt(args, "snapshot_frames_freq", 0);
     ProgressState progress_state;
     config.progress_callback = ProgressCallback;
     config.progress_user_data = &progress_state;

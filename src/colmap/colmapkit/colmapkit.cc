@@ -106,6 +106,7 @@ static_assert(kV2ResultSize == 1376,
               "Released sparse reconstruction result ABI size changed.");
 constexpr auto kProgressEmissionInterval = std::chrono::milliseconds(250);
 constexpr auto kThreadPollInterval = std::chrono::milliseconds(25);
+constexpr int kDefaultSnapshotFramesFreq = 10;
 
 std::string CStringOrEmpty(const char* value) {
   return value == nullptr ? std::string() : std::string(value);
@@ -277,6 +278,7 @@ struct OwnedSparseReconstructionConfig {
   std::string match_list_path;
   std::string position_prior_path;
   std::string initial_pose_path;
+  std::string snapshot_path;
 
   bool has_sparse_text_output_path = false;
   bool has_image_list_path = false;
@@ -309,6 +311,8 @@ struct OwnedSparseReconstructionConfig {
         CStringOrEmpty(COLMAPKIT_OPTIONAL_PATH(source, position_prior_path));
     owned.initial_pose_path =
         CStringOrEmpty(COLMAPKIT_OPTIONAL_PATH(source, initial_pose_path));
+    owned.snapshot_path =
+        CStringOrEmpty(COLMAPKIT_OPTIONAL_PATH(source, snapshot_path));
     owned.has_sparse_text_output_path =
         source.sparse_text_output_path != nullptr;
     owned.has_image_list_path = source.image_list_path != nullptr;
@@ -332,6 +336,7 @@ struct OwnedSparseReconstructionConfig {
     config.match_list_path = match_list_path.c_str();
     config.position_prior_path = position_prior_path.c_str();
     config.initial_pose_path = initial_pose_path.c_str();
+    config.snapshot_path = snapshot_path.c_str();
   }
 };
 
@@ -850,6 +855,10 @@ void ValidateConfig(const ColmapKitSparseReconstructionConfig& config) {
                                   " must be an existing file.");
     }
   }
+  if (COLMAPKIT_CONFIG_HAS_FIELD(config, snapshot_frames_freq) &&
+      config.snapshot_frames_freq < 0) {
+    throw std::invalid_argument("snapshot_frames_freq cannot be negative.");
+  }
   if (config.single_camera != 0 && SingleCameraPerFolder(config)) {
     throw std::invalid_argument(
         "single_camera and single_camera_per_folder cannot be combined.");
@@ -1209,6 +1218,13 @@ std::shared_ptr<colmap::IncrementalPipelineOptions> MakeMapperOptions(
       !CStringOrEmpty(config.image_list_path).empty()) {
     options->image_names =
         colmap::ReadTextFileLines(PathFromCString(config.image_list_path));
+  }
+  if (const char* path = COLMAPKIT_OPTIONAL_PATH(config, snapshot_path)) {
+    options->snapshot_path = PathFromCString(path);
+    options->snapshot_frames_freq = config.snapshot_frames_freq == 0
+                                        ? kDefaultSnapshotFramesFreq
+                                        : config.snapshot_frames_freq;
+    CreateDirIfNotExists(options->snapshot_path, /*recursive=*/true);
   }
   if (!options->Check()) {
     throw std::invalid_argument("Invalid mapper options.");
