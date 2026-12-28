@@ -305,6 +305,24 @@ xcodebuild -create-xcframework \
   -framework "$IOS_SIMULATOR_FRAMEWORK" \
   -output "$XCFRAMEWORK_PATH"
 
+# The linker adds search paths into the build folder, and OpenSSL stores the
+# folder it was installed in. Neither exists on another machine. The stored
+# folder keeps its length because the text around it can't move.
+remove_build_paths() {
+  local binary="$1" search_path
+  while IFS= read -r search_path; do
+    install_name_tool -delete_rpath "$search_path" "$binary"
+  done < <(otool -l "$binary" | sed -n "s#^ *path \($BUILD_ROOT/.*\) (offset .*#\1#p")
+  LC_ALL=C BUILD_ROOT="$BUILD_ROOT" perl -0777 -pi -e '
+    my $folder = $ENV{BUILD_ROOT};
+    my $neutral = substr("/nonexistent" . "/" x length($folder), 0, length($folder));
+    s/\Q$folder\E(?=\/)/$neutral/g;
+  ' "$binary"
+}
+while IFS= read -r binary; do
+  remove_build_paths "$binary"
+done < <(find "$XCFRAMEWORK_PATH" -type f \( -name ColmapKit -o -name '*.dylib' \))
+
 find "$XCFRAMEWORK_PATH" -type f -name '*.dylib' -exec codesign --force --sign - {} \;
 find "$XCFRAMEWORK_PATH" -type d -name 'ColmapKit.framework' -exec codesign --force --deep --sign - {} \;
 codesign --force --sign - "$XCFRAMEWORK_PATH"
@@ -403,7 +421,7 @@ audit_framework() {
 
   local build_folder
   for build_folder in "$ROOT_DIR" "$BUILD_ROOT" "$COLMAPKIT_VCPKG_ROOT" "$HOME"; do
-    if [[ -n "$build_folder" ]] && LC_ALL=C grep -Fq "$build_folder/" "$binary"; then
+    if [[ -n "$build_folder" ]] && LC_ALL=C grep -Fqr "$build_folder/" "$framework"; then
       echo "error: $label contains paths of the machine that built it, from $build_folder." >&2
       exit 1
     fi
