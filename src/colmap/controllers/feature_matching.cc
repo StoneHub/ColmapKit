@@ -372,9 +372,14 @@ std::unique_ptr<Thread> CreateImagePairsFeatureMatcher(
     const ImportedPairingOptions& pairing_options,
     const FeatureMatchingOptions& matching_options,
     const TwoViewGeometryOptions& geometry_options,
-    const std::filesystem::path& database_path) {
+    const std::filesystem::path& database_path,
+    FeatureMatchingProgressCallback progress_callback) {
   return FeatureMatcherThread::Create<ImportedPairGenerator>(
-      pairing_options, matching_options, geometry_options, database_path);
+      pairing_options,
+      matching_options,
+      geometry_options,
+      database_path,
+      std::move(progress_callback));
 }
 
 namespace {

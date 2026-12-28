@@ -111,7 +111,8 @@ std::unique_ptr<Thread> CreateImagePairsFeatureMatcher(
     const ImportedPairingOptions& pairing_options,
     const FeatureMatchingOptions& matching_options,
     const TwoViewGeometryOptions& geometry_options,
-    const std::filesystem::path& database_path);
+    const std::filesystem::path& database_path,
+    FeatureMatchingProgressCallback progress_callback = {});
 
 // Import feature matches from a text file.
 //
