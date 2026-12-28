@@ -93,6 +93,14 @@ fi
 
 mkdir -p "$BUILD_ROOT" "$DIST_ROOT" "$AUDIT_ROOT" "$VCPKG_REGISTRIES_CACHE" "$VCPKG_BINARY_CACHE"
 
+# Assertions and log lines name their source file. Leave out the folders of the
+# machine that builds this; the vcpkg triplets do the same for the dependencies.
+# The longest match has to come last.
+PREFIX_MAP_FLAGS="-ffile-prefix-map=$ROOT_DIR/= -ffile-prefix-map=$BUILD_ROOT/="
+export CFLAGS="${CFLAGS:-} $PREFIX_MAP_FLAGS"
+export CXXFLAGS="${CXXFLAGS:-} $PREFIX_MAP_FLAGS"
+export OBJCXXFLAGS="${OBJCXXFLAGS:-} $PREFIX_MAP_FLAGS"
+
 if [[ "$COLMAPKIT_BUILD_MACOS" == "ON" ]]; then
   if [[ "$COLMAPKIT_BUILD_LIBOMP" == "ON" || ! -f "$LIBOMP_ROOT/lib/libomp.dylib" ]]; then
     env \
@@ -392,6 +400,14 @@ audit_framework() {
     echo "error: $label contains a macOS-only dependency." >&2
     exit 1
   fi
+
+  local build_folder
+  for build_folder in "$ROOT_DIR" "$BUILD_ROOT" "$COLMAPKIT_VCPKG_ROOT" "$HOME"; do
+    if [[ -n "$build_folder" ]] && LC_ALL=C grep -Fq "$build_folder/" "$binary"; then
+      echo "error: $label contains paths of the machine that built it, from $build_folder." >&2
+      exit 1
+    fi
+  done
 
   xcrun nm -gU "$binary" | awk '$3 ~ /^_ColmapKit/ { print $3 }' | sort > "$AUDIT_ROOT/$label-symbols.txt"
   local entry_point
