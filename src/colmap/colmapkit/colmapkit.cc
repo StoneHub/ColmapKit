@@ -765,7 +765,9 @@ colmap::ImageReaderOptions MakeReaderOptions(
                                     ? "SIMPLE_RADIAL"
                                     : CStringOrEmpty(config.camera_model);
   reader_options.camera_params = CStringOrEmpty(config.camera_params);
-  reader_options.single_camera = config.single_camera != 0;
+  reader_options.camera_mode = config.single_camera != 0
+                                   ? colmap::CameraMode::SINGLE
+                                   : colmap::CameraMode::AUTO;
   reader_options.as_rgb = extraction_options.RequiresRGB();
 
   if (config.image_list_path != nullptr &&

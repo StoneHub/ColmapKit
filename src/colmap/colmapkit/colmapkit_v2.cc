@@ -1827,7 +1827,7 @@ ColmapKitStatus RunTracked(const ColmapKitTrackedPoseConfigV2& config,
       camera.height = input.encoded_height;
       camera.params.assign(input.camera_params,
                            input.camera_params + input.num_camera_params);
-      camera.has_prior_focal_length = true;
+      camera.source = colmap::CameraSource::USER;
       camera.camera_id = database->WriteCamera(camera);
       camera_ids[i] = camera.camera_id;
       colmap::Rig rig;
@@ -2143,7 +2143,7 @@ ColmapKitStatus RunTracked(const ColmapKitTrackedPoseConfigV2& config,
     ba_options.refine_rig_from_world = true;
     ba_options.print_summary = false;
     ba_options.ceres->loss_function_type =
-        colmap::CeresBundleAdjustmentOptions::LossFunctionType::SOFT_L1;
+        colmap::CeresLossFunctionType::SOFT_L1;
     ba_options.ceres->loss_function_scale =
         config.max_reprojection_error_pixels;
     ba_options.ceres->solver_options.max_num_iterations =
@@ -2163,7 +2163,6 @@ ColmapKitStatus RunTracked(const ColmapKitTrackedPoseConfigV2& config,
         reconstruction.Image(stable_image_ids.front()).FrameId());
     ba_config.SetConstantRigFromWorldPose(
         reconstruction.Image(stable_image_ids.back()).FrameId());
-    ba_config.FixGauge(colmap::BundleAdjustmentGauge::TWO_CAMS_FROM_WORLD);
     const auto ba_start = Clock::now();
     Emit(config.progress_callback,
          config.progress_user_data,
