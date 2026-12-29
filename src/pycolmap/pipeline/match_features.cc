@@ -16,6 +16,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <type_traits>
 
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -24,11 +25,33 @@ using namespace colmap;
 using namespace pybind11::literals;
 namespace py = pybind11;
 
-template <typename PairingOptions,
-          std::unique_ptr<Thread> MatcherFactory(const PairingOptions&,
-                                                 const FeatureMatchingOptions&,
-                                                 const TwoViewGeometryOptions&,
-                                                 const std::filesystem::path&)>
+// Some matcher factories take an optional progress callback as last parameter.
+// Default arguments are not part of a function's type, so the factory type is
+// deduced here and the empty callback is passed explicitly.
+template <typename PairingOptions, auto MatcherFactory>
+std::unique_ptr<Thread> CreateMatcher(
+    const PairingOptions& pairing_options,
+    const FeatureMatchingOptions& matching_options,
+    const TwoViewGeometryOptions& verification_options,
+    const std::filesystem::path& database_path) {
+  if constexpr (std::is_invocable_v<decltype(MatcherFactory),
+                                    const PairingOptions&,
+                                    const FeatureMatchingOptions&,
+                                    const TwoViewGeometryOptions&,
+                                    const std::filesystem::path&,
+                                    FeatureMatchingProgressCallback>) {
+    return MatcherFactory(pairing_options,
+                          matching_options,
+                          verification_options,
+                          database_path,
+                          FeatureMatchingProgressCallback());
+  } else {
+    return MatcherFactory(
+        pairing_options, matching_options, verification_options, database_path);
+  }
+}
+
+template <typename PairingOptions, auto MatcherFactory>
 void MatchFeatures(
     const std::filesystem::path& database_path,
     FeatureMatchingOptions matching_options,
@@ -49,8 +72,11 @@ void MatchFeatures(
   THROW_CHECK(matching_options.Check());
 
   py::gil_scoped_release release;
-  std::unique_ptr<Thread> matcher = MatcherFactory(
-      pairing_options, matching_options, verification_options, database_path);
+  std::unique_ptr<Thread> matcher =
+      CreateMatcher<PairingOptions, MatcherFactory>(pairing_options,
+                                                    matching_options,
+                                                    verification_options,
+                                                    database_path);
   matcher->Start();
   PyWait(matcher.get(), cancellation_token);
 }
