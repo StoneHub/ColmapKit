@@ -57,14 +57,24 @@ endif()
 
 if(FETCH_FAISS)
     include(FetchContent)
+    # faiss always requires OpenMP. Only patch it where COLMAP is built without
+    # OpenMP, so that other builds need neither the patch nor Git.
+    set(_faiss_patch_args "")
+    if(NOT OPENMP_ENABLED)
+        if(NOT GIT_EXECUTABLE)
+            message(FATAL_ERROR "Git is required to build faiss without OpenMP")
+        endif()
+        set(_faiss_patch_args
+            PATCH_COMMAND
+                "${CMAKE_COMMAND}" -E env
+                "GIT_CEILING_DIRECTORIES=${CMAKE_BINARY_DIR}"
+                "${GIT_EXECUTABLE}" apply
+                "${CMAKE_CURRENT_SOURCE_DIR}/faiss_optional_openmp.patch")
+    endif()
     FetchContent_Declare(faiss
         URL https://github.com/facebookresearch/faiss/archive/refs/tags/v1.16.1.zip
         URL_HASH SHA256=2f103b0e3532097c8d2de134e782025cc57868415588a06dcbba438ba1af6e02
-        PATCH_COMMAND
-            "${CMAKE_COMMAND}" -E env
-            "GIT_CEILING_DIRECTORIES=${CMAKE_BINARY_DIR}"
-            "${GIT_EXECUTABLE}" apply
-            "${CMAKE_CURRENT_SOURCE_DIR}/faiss_optional_openmp.patch"
+        ${_faiss_patch_args}
         ${_fetch_content_declare_args}
     )
     message(STATUS "Configuring faiss...")
