@@ -931,20 +931,20 @@ std::unique_ptr<FeatureExtractor> CreateSiftFeatureExtractor(
     }
     LOG(INFO) << "Creating Covariant SIFT CPU feature extractor";
     return CovariantSiftCPUFeatureExtractor::Create(options);
-  } else if (options.use_gpu && options.sift->use_metal) {
-#if defined(COLMAP_SIFT_METAL_ENABLED)
-    LOG(INFO) << "Creating SIFT Metal feature extractor";
-    return SiftMetalFeatureExtractor::Create(options);
-#else
-    return nullptr;
-#endif  // COLMAP_SIFT_METAL_ENABLED
   } else if (options.use_gpu) {
+#if defined(COLMAP_SIFT_METAL_ENABLED)
+    if (options.sift->use_metal) {
+      LOG(INFO) << "Creating SIFT Metal feature extractor";
+      return SiftMetalFeatureExtractor::Create(options);
+    }
+#endif  // COLMAP_SIFT_METAL_ENABLED
 #if defined(COLMAP_GPU_ENABLED)
-    LOG(INFO) << "Creating SIFT GPU feature extractor";
-    return SiftGPUFeatureExtractor::Create(options);
-#else
-    return nullptr;
+    if (!options.sift->use_metal) {
+      LOG(INFO) << "Creating SIFT GPU feature extractor";
+      return SiftGPUFeatureExtractor::Create(options);
+    }
 #endif  // COLMAP_GPU_ENABLED
+    return nullptr;
   } else {
     LOG(INFO) << "Creating SIFT CPU feature extractor";
     return SiftCPUFeatureExtractor::Create(options);
@@ -1901,20 +1901,20 @@ std::unique_ptr<FeatureMatcher> CreateSiftFeatureMatcher(
   if (options.type == FeatureMatcherType::SIFT_LIGHTGLUE) {
     return CreateLightGlueONNXFeatureMatcher(options, options.sift->lightglue);
   } else if (options.type == FeatureMatcherType::SIFT_BRUTEFORCE) {
-    if (options.use_gpu && options.sift->use_metal) {
+    if (options.use_gpu) {
 #ifdef COLMAP_METAL_ENABLED
-      LOG(INFO) << "Creating SIFT Metal feature matcher";
-      return SiftMetalFeatureMatcher::Create(options);
-#else
-      return nullptr;
+      if (options.sift->use_metal) {
+        LOG(INFO) << "Creating SIFT Metal feature matcher";
+        return SiftMetalFeatureMatcher::Create(options);
+      }
 #endif  // COLMAP_METAL_ENABLED
-    } else if (options.use_gpu) {
 #ifdef COLMAP_GPU_ENABLED
-      LOG(INFO) << "Creating SIFT GPU feature matcher";
-      return SiftGPUFeatureMatcher::Create(options);
-#else
-      return nullptr;
+      if (!options.sift->use_metal) {
+        LOG(INFO) << "Creating SIFT GPU feature matcher";
+        return SiftGPUFeatureMatcher::Create(options);
+      }
 #endif  // COLMAP_GPU_ENABLED
+      return nullptr;
     } else {
       LOG(INFO) << "Creating SIFT CPU feature matcher";
       return SiftCPUFeatureMatcher::Create(options);
