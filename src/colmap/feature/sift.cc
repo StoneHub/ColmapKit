@@ -893,10 +893,10 @@ class SiftMetalFeatureExtractor : public FeatureExtractor {
           l1_norm += std::abs(row[c]);
         }
         const float inv_l1 = l1_norm > 0.0f ? (1.0f / l1_norm) : 0.0f;
-        uint8_t* dst_row = descriptors->data.row(static_cast<Eigen::Index>(r)).data();
+        uint8_t* dst_row =
+            descriptors->data.row(static_cast<Eigen::Index>(r)).data();
         for (int c = 0; c < kSiftDescriptorDim; ++c) {
-          const float v =
-              l1_norm > 0.0f ? std::sqrt(row[c] * inv_l1) : row[c];
+          const float v = l1_norm > 0.0f ? std::sqrt(row[c] * inv_l1) : row[c];
           dst_row[c] = TruncateCast<float, uint8_t>(std::round(512.0f * v));
         }
       }

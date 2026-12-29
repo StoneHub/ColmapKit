@@ -1886,7 +1886,8 @@ Bitmap CreateTexturedGrayscaleBitmap(int width, int height) {
   for (int cy = 24; cy < height - 24; cy += 32) {
     for (int cx = 24; cx < width - 24; cx += 32) {
       const int radius = 4 + ((cx * 7 + cy * 13) % 7);
-      const uint8_t value = static_cast<uint8_t>(20 + ((cx * 11 + cy * 17) % 100));
+      const uint8_t value =
+          static_cast<uint8_t>(20 + ((cx * 11 + cy * 17) % 100));
       for (int dy = -radius; dy <= radius; ++dy) {
         for (int dx = -radius; dx <= radius; ++dx) {
           if (dx * dx + dy * dy <= radius * radius) {
@@ -1919,8 +1920,8 @@ TEST(SiftMetalFeatureExtractor, NominalMixedSizesAndNormalizations) {
 
     // Exercise lazy aspect-aware allocation across landscape -> portrait ->
     // smaller resize transitions using the offline-embedded metallib.
-    for (const auto& dims : std::vector<std::pair<int, int>>{
-             {320, 240}, {240, 320}, {160, 120}}) {
+    for (const auto& dims :
+         std::vector<std::pair<int, int>>{{320, 240}, {240, 320}, {160, 120}}) {
       const Bitmap bitmap =
           CreateTexturedGrayscaleBitmap(dims.first, dims.second);
       FeatureKeypoints keypoints;
