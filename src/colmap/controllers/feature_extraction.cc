@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/controllers/feature_extraction.h"
 
@@ -247,11 +220,13 @@ class FeatureWriterThread : public Thread {
   FeatureWriterThread(FeatureExtractorType extractor_type,
                       size_t num_images,
                       Database* database,
-                      JobQueue<ImageData>* input_queue)
+                      JobQueue<ImageData>* input_queue,
+                      FeatureExtractionProgressCallback progress_callback)
       : extractor_type_str_(FeatureExtractorTypeToString(extractor_type)),
         num_images_(num_images),
         database_(database),
-        input_queue_(input_queue) {}
+        input_queue_(input_queue),
+        progress_callback_(std::move(progress_callback)) {}
 
  private:
   void Run() override {
@@ -276,6 +251,10 @@ class FeatureWriterThread : public Thread {
         if (image_data.status != ImageReader::Status::SUCCESS) {
           LOG(WARNING) << image_data.image.Name() << " "
                        << ImageReader::StatusToString(image_data.status);
+          if (progress_callback_) {
+            progress_callback_(
+                image_index, num_images_, image_data.image.Name());
+          }
           continue;
         }
 
@@ -289,7 +268,7 @@ class FeatureWriterThread : public Thread {
           LOG(INFO) << StringPrintf(
               "  Focal Length:    %.2fpx%s",
               image_data.camera.MeanFocalLength(),
-              image_data.camera.has_prior_focal_length ? " (Prior)" : "");
+              image_data.camera.HasPriorFocalLength() ? " (Prior)" : "");
         }
         LOG(INFO) << "  Features:        " << image_data.keypoints.size()
                   << " (" << extractor_type_str_ << ")";
@@ -338,6 +317,10 @@ class FeatureWriterThread : public Thread {
           database_->WriteDescriptors(image_data.image.ImageId(),
                                       image_data.descriptors);
         }
+
+        if (progress_callback_) {
+          progress_callback_(image_index, num_images_, image_data.image.Name());
+        }
       } else {
         break;
       }
@@ -348,14 +331,17 @@ class FeatureWriterThread : public Thread {
   const size_t num_images_;
   Database* database_;
   JobQueue<ImageData>* input_queue_;
+  const FeatureExtractionProgressCallback progress_callback_;
 };
 
 // Feature extraction class to extract features for all images in a directory.
 class FeatureExtractorController : public Thread {
  public:
-  FeatureExtractorController(const std::filesystem::path& database_path,
-                             const ImageReaderOptions& reader_options,
-                             const FeatureExtractionOptions& extraction_options)
+  FeatureExtractorController(
+      const std::filesystem::path& database_path,
+      const ImageReaderOptions& reader_options,
+      const FeatureExtractionOptions& extraction_options,
+      FeatureExtractionProgressCallback progress_callback)
       : reader_options_(reader_options),
         extraction_options_(extraction_options),
         database_(Database::Open(database_path)),
@@ -427,14 +413,14 @@ class FeatureExtractorController : public Thread {
         }
         gpu_indices = {-1};
       } else {
-#if defined(COLMAP_CUDA_ENABLED)
+#if defined(COLMAP_CUDA_ENABLED) || defined(COLMAP_HIP_ENABLED)
         if (gpu_indices.size() == 1 && gpu_indices[0] == -1) {
-          const int num_cuda_devices = GetNumCudaDevices();
-          THROW_CHECK_GT(num_cuda_devices, 0);
-          gpu_indices.resize(num_cuda_devices);
+          const int num_gpu_devices = GetNumCudaDevices();
+          THROW_CHECK_GT(num_gpu_devices, 0);
+          gpu_indices.resize(num_gpu_devices);
           std::iota(gpu_indices.begin(), gpu_indices.end(), 0);
         }
-#endif  // COLMAP_CUDA_ENABLED
+#endif  // COLMAP_CUDA_ENABLED || COLMAP_HIP_ENABLED
       }
 
       // Prevent nested threading, as we multi-thread at the controller level.
@@ -479,8 +465,12 @@ class FeatureExtractorController : public Thread {
           break;
         case FeatureExtractorType::ALIKED_N16ROT:
         case FeatureExtractorType::ALIKED_N32:
+        case FeatureExtractorType::LOMA_B:
+        case FeatureExtractorType::LOMA_B128:
           // Use a single extractor with parallelization per image because
-          // ALIKED requires a lot of RAM per extractor and would otherwise OOM.
+          // ALIKED/LoMa require a lot of RAM per extractor (LoMa's DeDoDe-G
+          // descriptor graph alone is ~1.3GB) and would otherwise OOM with
+          // one extractor instance per CPU thread.
           num_extractors = 1;
           worker_extraction_options.num_threads = num_threads;
           break;
@@ -500,10 +490,17 @@ class FeatureExtractorController : public Thread {
       }
     }
 
-    writer_ = std::make_unique<FeatureWriterThread>(extraction_options_.type,
-                                                    image_reader_.NumImages(),
-                                                    database_.get(),
-                                                    writer_queue_.get());
+    if (progress_callback) {
+      progress_callback(/*current=*/0,
+                        image_reader_.NumImages(),
+                        /*image_name=*/{});
+    }
+    writer_ =
+        std::make_unique<FeatureWriterThread>(extraction_options_.type,
+                                              image_reader_.NumImages(),
+                                              database_.get(),
+                                              writer_queue_.get(),
+                                              std::move(progress_callback));
   }
 
  private:
@@ -693,9 +690,13 @@ class FeatureImporterController : public Thread {
 std::unique_ptr<Thread> CreateFeatureExtractorController(
     const std::filesystem::path& database_path,
     const ImageReaderOptions& reader_options,
-    const FeatureExtractionOptions& extraction_options) {
+    const FeatureExtractionOptions& extraction_options,
+    FeatureExtractionProgressCallback progress_callback) {
   return std::make_unique<FeatureExtractorController>(
-      database_path, reader_options, extraction_options);
+      database_path,
+      reader_options,
+      extraction_options,
+      std::move(progress_callback));
 }
 
 std::unique_ptr<Thread> CreateFeatureImporterController(

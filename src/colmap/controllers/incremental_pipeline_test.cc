@@ -1,34 +1,9 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/controllers/incremental_pipeline.h"
 
+#include "colmap/estimators/bundle_adjustment_caspar.h"
+#include "colmap/estimators/bundle_adjustment_ceres.h"
 #include "colmap/geometry/rigid3_matchers.h"
 #include "colmap/scene/database.h"
 #include "colmap/scene/reconstruction_matchers.h"
@@ -68,7 +43,6 @@ TEST(IncrementalPipeline, WithoutNoise) {
 }
 
 TEST(IncrementalPipeline, WithoutNoiseSphericalCameras) {
-  SetPRNGSeed(0);
   const auto database_path = CreateTestDir() / "database.db";
 
   auto database = Database::Open(database_path);
@@ -464,9 +438,9 @@ TEST(IncrementalPipeline, ChainedMatches) {
       synthetic_dataset_options, &gt_reconstruction, database.get());
 
   auto reconstruction_manager = std::make_shared<ReconstructionManager>();
-  IncrementalPipeline mapper(std::make_shared<IncrementalPipelineOptions>(),
-                             database,
-                             reconstruction_manager);
+  auto options = std::make_shared<IncrementalPipelineOptions>();
+  options->num_threads = 1;
+  IncrementalPipeline mapper(options, database, reconstruction_manager);
   mapper.Run();
 
   ASSERT_EQ(reconstruction_manager->Size(), 1);
@@ -531,6 +505,21 @@ TEST(IncrementalPipeline, PriorBasedSfMWithoutNoiseAndWithNonTrivialFrames) {
   SynthesizeDataset(
       synthetic_dataset_options, &gt_reconstruction, database.get());
 
+  // Match the common rig setup where only the reference sensor has absolute
+  // positions. Registering two frames then yields many images but only two
+  // usable pose priors.
+  FlatHashSet<sensor_t> ref_sensor_ids;
+  for (const auto& [_, rig] : gt_reconstruction.Rigs()) {
+    ref_sensor_ids.insert(rig.RefSensorId());
+  }
+  const std::vector<PosePrior> pose_priors = database->ReadAllPosePriors();
+  database->ClearPosePriors();
+  for (const PosePrior& pose_prior : pose_priors) {
+    if (ref_sensor_ids.count(pose_prior.corr_data_id.sensor_id)) {
+      database->WritePosePrior(pose_prior);
+    }
+  }
+
   std::shared_ptr<IncrementalPipelineOptions> mapper_options =
       std::make_shared<IncrementalPipelineOptions>();
 
@@ -547,7 +536,95 @@ TEST(IncrementalPipeline, PriorBasedSfMWithoutNoiseAndWithNonTrivialFrames) {
                                  /*max_rotation_error_deg=*/1e-1,
                                  /*max_proj_center_error=*/1e-1,
                                  /*max_scale_error=*/std::nullopt,
-                                 /*num_obs_tolerance=*/0.02));
+                                 /*num_obs_tolerance=*/0.02,
+                                 /*align=*/false));
+}
+
+TEST(IncrementalPipeline, PriorBasedSfMPreservesWeightedOptimumAndRigFallback) {
+  const auto database_path = CreateTestDir() / "database.db";
+  auto database = Database::Open(database_path);
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 1;
+  synthetic_dataset_options.num_cameras_per_rig = 2;
+  synthetic_dataset_options.num_frames_per_rig = 6;
+  synthetic_dataset_options.num_points3D = 100;
+  synthetic_dataset_options.prior_position = true;
+  SynthesizeDataset(
+      synthetic_dataset_options, &gt_reconstruction, database.get());
+
+  const rig_t rig_id = gt_reconstruction.Rigs().begin()->first;
+  const sensor_t non_ref_sensor_id =
+      gt_reconstruction.Rig(rig_id).NonRefSensors().begin()->first;
+  const double db_rig_baseline = gt_reconstruction.Rig(rig_id)
+                                     .SensorFromRig(non_ref_sensor_id)
+                                     .translation()
+                                     .norm();
+  ASSERT_GT(db_rig_baseline, 0.0);
+
+  // Scale the priors by 3x relative to the database rig baseline, and give
+  // one prior a 5 cm shift with 1e-12 covariance vs. 1e-4 elsewhere, so that
+  // the weighted optimum shifts the whole model. Post-BA unweighted RANSAC or
+  // AlignReconstructionToOrigRigScales would either undo the tight prior or
+  // rescale the model back by 1/3.
+  const Sim3d metric_from_synth(
+      3.0, Eigen::Quaterniond::Identity(), Eigen::Vector3d(5.0, -3.0, 1.0));
+  const image_t anchor_image_id =
+      gt_reconstruction.Frame(gt_reconstruction.RegFrameIds().back())
+          .ImageIds()
+          .begin()
+          ->id;
+  Eigen::Vector3d anchor_prior_position = Eigen::Vector3d::Zero();
+  std::vector<PosePrior> pose_priors = database->ReadAllPosePriors();
+  database->ClearPosePriors();
+  for (PosePrior& prior : pose_priors) {
+    prior.position = metric_from_synth * prior.position;
+    if (prior.corr_data_id.id == anchor_image_id) {
+      prior.position += Eigen::Vector3d(0.05, 0.0, 0.0);
+      prior.position_covariance = 1e-12 * Eigen::Matrix3d::Identity();
+      anchor_prior_position = prior.position;
+    } else {
+      prior.position_covariance = 1e-4 * Eigen::Matrix3d::Identity();
+    }
+    database->WritePosePrior(prior);
+  }
+
+  auto mapper_options = std::make_shared<IncrementalPipelineOptions>();
+  mapper_options->use_prior_position = true;
+  mapper_options->random_seed = 0;
+
+  auto reconstruction_manager = std::make_shared<ReconstructionManager>();
+  IncrementalPipeline(mapper_options, database, reconstruction_manager).Run();
+
+  ASSERT_EQ(reconstruction_manager->Size(), 1);
+  const Reconstruction& metric_rec = *reconstruction_manager->Get(0);
+  EXPECT_LT((metric_rec.Image(anchor_image_id).ProjectionCenter() -
+             anchor_prior_position)
+                .norm(),
+            1e-3);
+  EXPECT_NEAR(metric_rec.Rig(rig_id)
+                  .SensorFromRig(non_ref_sensor_id)
+                  .translation()
+                  .norm(),
+              3.0 * db_rig_baseline,
+              2e-2);
+
+  // When fewer than 3 priors exist, BA does not constrain metric scale, so
+  // AlignReconstructionToOrigRigScales must still restore the database rig
+  // baseline.
+  database->ClearPosePriors();
+  database->WritePosePrior(pose_priors.front());
+  auto fallback_manager = std::make_shared<ReconstructionManager>();
+  IncrementalPipeline(mapper_options, database, fallback_manager).Run();
+
+  ASSERT_EQ(fallback_manager->Size(), 1);
+  EXPECT_NEAR(fallback_manager->Get(0)
+                  ->Rig(rig_id)
+                  .SensorFromRig(non_ref_sensor_id)
+                  .translation()
+                  .norm(),
+              db_rig_baseline,
+              1e-4);
 }
 
 TEST(IncrementalPipeline, PriorBasedSfMWithNoise) {
@@ -628,8 +705,6 @@ TEST(IncrementalPipeline, GPSPriorBasedSfMWithNoise) {
 }
 
 TEST(IncrementalPipeline, SfMWithRandomSeedStability) {
-  SetPRNGSeed(42);
-
   const auto database_path = CreateTestDir() / "database.db";
 
   auto database = Database::Open(database_path);
@@ -670,8 +745,6 @@ TEST(IncrementalPipeline, SfMWithRandomSeedStability) {
 }
 
 TEST(IncrementalPipeline, PriorBasedSfMWithRandomSeedStability) {
-  SetPRNGSeed(42);
-
   const auto database_path = CreateTestDir() / "database.db";
 
   auto database = Database::Open(database_path);
@@ -710,6 +783,169 @@ TEST(IncrementalPipeline, PriorBasedSfMWithRandomSeedStability) {
       run_mapper(/*num_threads=*/1, /*random_seed=*/kRandomSeed);
   EXPECT_THAT(*reconstruction_manager0->Get(0),
               ReconstructionEq(*reconstruction_manager1->Get(0)));
+}
+
+TEST(IncrementalPipelineOptions, DefaultPriorPositionLossScale) {
+  const IncrementalPipelineOptions options;
+  EXPECT_DOUBLE_EQ(options.prior_position_loss_scale,
+                   std::sqrt(kChiSquare95ThreeDof));
+  EXPECT_DOUBLE_EQ(
+      options.GlobalBundleAdjustment().ceres->prior_position_loss_scale,
+      std::sqrt(kChiSquare95ThreeDof));
+  EXPECT_DOUBLE_EQ(CeresBundleAdjustmentOptions().prior_position_loss_scale,
+                   std::sqrt(kChiSquare95ThreeDof));
+}
+
+TEST(IncrementalPipelineOptions, PriorOptionsForwardedToGlobalBA) {
+  IncrementalPipelineOptions options;
+  options.use_prior_position = true;
+  options.prior_position_stddev = Eigen::Vector3d(0.5, 1.5, 2.5);
+  options.overwrite_prior_position_covariance = true;
+  options.use_robust_loss_on_prior_position = true;
+  options.prior_position_loss_scale = 3.5;
+  options.random_seed = 17;
+  EXPECT_TRUE(options.Check());
+
+  const BundleAdjustmentOptions global_ba = options.GlobalBundleAdjustment();
+  EXPECT_TRUE(global_ba.pose_prior.use_position);
+  EXPECT_EQ(global_ba.pose_prior.position_stddev,
+            Eigen::Vector3d(0.5, 1.5, 2.5));
+  EXPECT_TRUE(global_ba.pose_prior.overwrite_position_covariance);
+  EXPECT_EQ(global_ba.pose_prior.position_alignment_ransac.random_seed, 17);
+  EXPECT_EQ(global_ba.ceres->prior_position_loss_function_type,
+            CeresLossFunctionType::CAUCHY);
+  EXPECT_DOUBLE_EQ(global_ba.ceres->prior_position_loss_scale, 3.5);
+
+  const BundleAdjustmentOptions local_ba = options.LocalBundleAdjustment();
+  EXPECT_FALSE(local_ba.pose_prior.use_position);
+
+  // The prior options are validated by the global bundle adjustment options.
+  IncrementalPipelineOptions invalid_stddev = options;
+  invalid_stddev.prior_position_stddev.x() = 0.0;
+  EXPECT_FALSE(invalid_stddev.Check());
+  IncrementalPipelineOptions invalid_loss_scale = options;
+  invalid_loss_scale.prior_position_loss_scale = 0.0;
+  EXPECT_FALSE(invalid_loss_scale.Check());
+#ifdef CASPAR_ENABLED
+  options.ba_global_backend = BundleAdjustmentBackend::CASPAR;
+  EXPECT_FALSE(options.Check());
+#endif
+}
+
+TEST(IncrementalPipelineOptions, DefaultSolverThresholds) {
+  const IncrementalPipelineOptions options;
+  const CeresBundleAdjustmentOptions defaults;
+  for (const auto& ba_options :
+       {options.LocalBundleAdjustment(), options.GlobalBundleAdjustment()}) {
+    ASSERT_TRUE(ba_options.ceres);
+    EXPECT_EQ(ba_options.ceres->min_num_images_gpu_solver,
+              defaults.min_num_images_gpu_solver);
+    EXPECT_EQ(ba_options.ceres->max_num_images_direct_dense_cpu_solver,
+              defaults.max_num_images_direct_dense_cpu_solver);
+    EXPECT_EQ(ba_options.ceres->max_num_images_direct_sparse_cpu_solver,
+              defaults.max_num_images_direct_sparse_cpu_solver);
+    EXPECT_EQ(ba_options.ceres->max_num_images_direct_dense_gpu_solver,
+              defaults.max_num_images_direct_dense_gpu_solver);
+    EXPECT_EQ(ba_options.ceres->max_num_images_direct_sparse_gpu_solver,
+              defaults.max_num_images_direct_sparse_gpu_solver);
+  }
+}
+
+TEST(IncrementalPipelineOptions, PropagatesSolverThresholds) {
+  IncrementalPipelineOptions options;
+  options.ba_min_num_images_gpu_solver = 7;
+  options.ba_max_num_images_direct_dense_cpu_solver = 11;
+  options.ba_max_num_images_direct_sparse_cpu_solver = 101;
+  options.ba_max_num_images_direct_dense_gpu_solver = 23;
+  options.ba_max_num_images_direct_sparse_gpu_solver = 1001;
+  EXPECT_TRUE(options.Check());
+  for (const auto& ba_options :
+       {options.LocalBundleAdjustment(), options.GlobalBundleAdjustment()}) {
+    ASSERT_TRUE(ba_options.ceres);
+    EXPECT_EQ(ba_options.ceres->min_num_images_gpu_solver, 7);
+    EXPECT_EQ(ba_options.ceres->max_num_images_direct_dense_cpu_solver, 11);
+    EXPECT_EQ(ba_options.ceres->max_num_images_direct_sparse_cpu_solver, 101);
+    EXPECT_EQ(ba_options.ceres->max_num_images_direct_dense_gpu_solver, 23);
+    EXPECT_EQ(ba_options.ceres->max_num_images_direct_sparse_gpu_solver, 1001);
+    ASSERT_TRUE(ba_options.caspar);
+    EXPECT_EQ(ba_options.caspar->solver_iter_max,
+              CasparBundleAdjustmentOptions().solver_iter_max);
+  }
+}
+
+TEST(IncrementalPipelineOptions, CheckSolverThresholds) {
+  IncrementalPipelineOptions options;
+  options.ba_max_num_images_direct_dense_cpu_solver =
+      options.ba_max_num_images_direct_sparse_cpu_solver;
+  EXPECT_FALSE(options.Check());
+  options.ba_max_num_images_direct_dense_cpu_solver = 50;
+  EXPECT_TRUE(options.Check());
+  options.ba_max_num_images_direct_dense_gpu_solver =
+      options.ba_max_num_images_direct_sparse_gpu_solver;
+  EXPECT_FALSE(options.Check());
+}
+
+TEST(IncrementalPipelineOptions, PropagatesExplicitMaxNumIterations) {
+  // Explicitly set iteration bounds must be forwarded to both backends,
+  // including values that coincide with the previous compiled-in defaults.
+  IncrementalPipelineOptions options;
+  options.ba_local_max_num_iterations = 25;
+  options.ba_global_max_num_iterations = 50;
+
+  const BundleAdjustmentOptions local_options = options.LocalBundleAdjustment();
+  ASSERT_TRUE(local_options.ceres);
+  EXPECT_EQ(local_options.ceres->solver_options.max_num_iterations, 25);
+  ASSERT_TRUE(local_options.caspar);
+  EXPECT_EQ(local_options.caspar->solver_iter_max, 25);
+
+  const BundleAdjustmentOptions global_options =
+      options.GlobalBundleAdjustment();
+  ASSERT_TRUE(global_options.ceres);
+  EXPECT_EQ(global_options.ceres->solver_options.max_num_iterations, 50);
+  ASSERT_TRUE(global_options.caspar);
+  EXPECT_EQ(global_options.caspar->solver_iter_max, 50);
+}
+
+TEST(IncrementalPipelineOptions, DefaultMaxNumIterationsUsesBackendDefaults) {
+  // With the -1 sentinel default, each backend must keep its own default:
+  // Ceres the previous 25/50 mapper defaults, Caspar its own tuned
+  // solver_iter_max (see review discussion on #4382/PR #4527).
+  const IncrementalPipelineOptions options;
+  ASSERT_EQ(options.ba_local_max_num_iterations, -1);
+  ASSERT_EQ(options.ba_global_max_num_iterations, -1);
+  const int caspar_default = CasparBundleAdjustmentOptions().solver_iter_max;
+
+  const BundleAdjustmentOptions local_options = options.LocalBundleAdjustment();
+  ASSERT_TRUE(local_options.ceres);
+  EXPECT_EQ(local_options.ceres->solver_options.max_num_iterations, 25);
+  ASSERT_TRUE(local_options.caspar);
+  EXPECT_EQ(local_options.caspar->solver_iter_max, caspar_default);
+
+  const BundleAdjustmentOptions global_options =
+      options.GlobalBundleAdjustment();
+  ASSERT_TRUE(global_options.ceres);
+  EXPECT_EQ(global_options.ceres->solver_options.max_num_iterations, 50);
+  ASSERT_TRUE(global_options.caspar);
+  EXPECT_EQ(global_options.caspar->solver_iter_max, caspar_default);
+}
+
+TEST(IncrementalPipelineOptions, EffBaMaxNumIterations) {
+  IncrementalPipelineOptions options;
+  const int caspar_default = CasparBundleAdjustmentOptions().solver_iter_max;
+
+  // Sentinel resolves to the configured backend's default.
+  EXPECT_EQ(options.EffBaLocalMaxNumIterations(), 25);
+  EXPECT_EQ(options.EffBaGlobalMaxNumIterations(), 50);
+  options.ba_local_backend = BundleAdjustmentBackend::CASPAR;
+  options.ba_global_backend = BundleAdjustmentBackend::CASPAR;
+  EXPECT_EQ(options.EffBaLocalMaxNumIterations(), caspar_default);
+  EXPECT_EQ(options.EffBaGlobalMaxNumIterations(), caspar_default);
+
+  // Explicit values win regardless of backend.
+  options.ba_local_max_num_iterations = 7;
+  options.ba_global_max_num_iterations = 13;
+  EXPECT_EQ(options.EffBaLocalMaxNumIterations(), 7);
+  EXPECT_EQ(options.EffBaGlobalMaxNumIterations(), 13);
 }
 
 }  // namespace

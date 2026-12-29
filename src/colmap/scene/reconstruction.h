@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #pragma once
 
@@ -37,11 +10,10 @@
 #include "colmap/scene/track.h"
 #include "colmap/sensor/rig.h"
 #include "colmap/util/eigen_alignment.h"
+#include "colmap/util/hash_containers.h"
 #include "colmap/util/types.h"
 
 #include <filesystem>
-#include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include <Eigen/Core>
@@ -86,17 +58,17 @@ class Reconstruction {
   inline struct Point3D& Point3D(point3D_t point3D_id);
 
   // Get reference to all objects.
-  inline const std::unordered_map<rig_t, class Rig>& Rigs() const;
-  inline const std::unordered_map<camera_t, struct Camera>& Cameras() const;
-  inline const std::unordered_map<frame_t, class Frame>& Frames() const;
+  inline const NodeHashMap<rig_t, class Rig>& Rigs() const;
+  inline const NodeHashMap<camera_t, struct Camera>& Cameras() const;
+  inline const NodeHashMap<frame_t, class Frame>& Frames() const;
   inline const std::vector<frame_t>& RegFrameIds() const;
-  inline const std::unordered_map<image_t, class Image>& Images() const;
-  inline const std::unordered_map<point3D_t, struct Point3D>& Points3D() const;
+  inline const NodeHashMap<image_t, class Image>& Images() const;
+  inline const NodeHashMap<point3D_t, struct Point3D>& Points3D() const;
 
   // Identifiers of all registered images.
   std::vector<image_t> RegImageIds() const;
   // Identifiers of all 3D points.
-  std::unordered_set<point3D_t> Point3DIds() const;
+  FlatHashSet<point3D_t> Point3DIds() const;
 
   // Check whether specific object exists.
   inline bool ExistsRig(rig_t rig_id) const;
@@ -107,6 +79,12 @@ class Reconstruction {
 
   // Check whether the reconstruction object is internally consistent.
   bool IsValid() const;
+
+  // Whether the reconstruction is known to be in metric scale (e.g. aligned to
+  // metric pose priors). In-memory only: not written by `Write*`, reset by
+  // `Read*`. Cleared by any `Transform` with `scale != 1`.
+  inline bool HasMetricScale() const;
+  inline void SetHasMetricScale(bool has_metric_scale);
 
   // Load data from given `DatabaseCache`.
   void Load(const DatabaseCache& database_cache);
@@ -287,14 +265,18 @@ class Reconstruction {
   void CreateImageDirs(const std::filesystem::path& path) const;
 
  private:
+  // Reset all reconstruction data and bookkeeping state, so that this object
+  // can be reused to load a replacement model (see ReadText and ReadBinary).
+  void Clear();
+
   std::pair<Eigen::AlignedBox3d, Eigen::Vector3d> ComputeBBBoxAndCentroid(
       double min_percentile, double max_percentile, bool use_images) const;
 
-  std::unordered_map<rig_t, class Rig> rigs_;
-  std::unordered_map<camera_t, struct Camera> cameras_;
-  std::unordered_map<frame_t, class Frame> frames_;
-  std::unordered_map<image_t, class Image> images_;
-  std::unordered_map<point3D_t, struct Point3D> points3D_;
+  NodeHashMap<rig_t, class Rig> rigs_;
+  NodeHashMap<camera_t, struct Camera> cameras_;
+  NodeHashMap<frame_t, class Frame> frames_;
+  NodeHashMap<image_t, class Image> images_;
+  NodeHashMap<point3D_t, struct Point3D> points3D_;
 
   // Unique set of frame_ids where `Frame(frame_id).HasPose() == true`.
   // Note that we intentionally use a vector instead of a set here leading
@@ -305,6 +287,8 @@ class Reconstruction {
 
   // Total number of added 3D points, used to generate unique identifiers.
   point3D_t max_point3D_id_;
+
+  bool has_metric_scale_ = false;
 };
 
 std::ostream& operator<<(std::ostream& stream,
@@ -419,19 +403,17 @@ struct Point3D& Reconstruction::Point3D(const point3D_t point3D_id) {
   }
 }
 
-const std::unordered_map<rig_t, Rig>& Reconstruction::Rigs() const {
-  return rigs_;
-}
+const NodeHashMap<rig_t, Rig>& Reconstruction::Rigs() const { return rigs_; }
 
-const std::unordered_map<camera_t, Camera>& Reconstruction::Cameras() const {
+const NodeHashMap<camera_t, Camera>& Reconstruction::Cameras() const {
   return cameras_;
 }
 
-const std::unordered_map<frame_t, class Frame>& Reconstruction::Frames() const {
+const NodeHashMap<frame_t, class Frame>& Reconstruction::Frames() const {
   return frames_;
 }
 
-const std::unordered_map<image_t, class Image>& Reconstruction::Images() const {
+const NodeHashMap<image_t, class Image>& Reconstruction::Images() const {
   return images_;
 }
 
@@ -439,7 +421,7 @@ const std::vector<frame_t>& Reconstruction::RegFrameIds() const {
   return reg_frame_ids_;
 }
 
-const std::unordered_map<point3D_t, Point3D>& Reconstruction::Points3D() const {
+const NodeHashMap<point3D_t, Point3D>& Reconstruction::Points3D() const {
   return points3D_;
 }
 
@@ -461,6 +443,12 @@ bool Reconstruction::ExistsImage(const image_t image_id) const {
 
 bool Reconstruction::ExistsPoint3D(const point3D_t point3D_id) const {
   return points3D_.find(point3D_id) != points3D_.end();
+}
+
+bool Reconstruction::HasMetricScale() const { return has_metric_scale_; }
+
+void Reconstruction::SetHasMetricScale(const bool has_metric_scale) {
+  has_metric_scale_ = has_metric_scale;
 }
 
 }  // namespace colmap

@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #pragma once
 
@@ -34,10 +7,14 @@
 #include "colmap/feature/matcher.h"
 #include "colmap/util/threading.h"
 
+#include <cstddef>
+#include <functional>
 #include <memory>
-#include <string>
 
 namespace colmap {
+
+using FeatureMatchingProgressCallback =
+    std::function<void(size_t num_pairs_in_block)>;
 
 // Exhaustively match images by processing each block in the exhaustive match
 // matrix in one batch:
@@ -66,7 +43,8 @@ std::unique_ptr<Thread> CreateExhaustiveFeatureMatcher(
     const ExhaustivePairingOptions& pairing_options,
     const FeatureMatchingOptions& matching_options,
     const TwoViewGeometryOptions& geometry_options,
-    const std::filesystem::path& database_path);
+    const std::filesystem::path& database_path,
+    FeatureMatchingProgressCallback progress_callback = {});
 
 // Match each image against its nearest neighbors using a vocabulary tree.
 std::unique_ptr<Thread> CreateVocabTreeFeatureMatcher(
@@ -91,13 +69,15 @@ std::unique_ptr<Thread> CreateVocabTreeFeatureMatcher(
 // Sequential order is determined based on the image names in ascending order.
 //
 // Invoke loop detection if `(i mod loop_detection_period) == 0`, retrieve
-// most similar `loop_detection_num_images` images from vocabulary tree,
-// and perform matching and verification.
+// most similar `loop_detection_num_images` images from vocabulary tree that
+// are at least `loop_detection_min_index_distance` away in the sequential
+// order, and perform matching and verification.
 std::unique_ptr<Thread> CreateSequentialFeatureMatcher(
     const SequentialPairingOptions& pairing_options,
     const FeatureMatchingOptions& matching_options,
     const TwoViewGeometryOptions& geometry_options,
-    const std::filesystem::path& database_path);
+    const std::filesystem::path& database_path,
+    FeatureMatchingProgressCallback progress_callback = {});
 
 // Match images against spatial nearest neighbors using prior location
 // information, e.g. provided manually or extracted from EXIF.
@@ -105,7 +85,8 @@ std::unique_ptr<Thread> CreateSpatialFeatureMatcher(
     const SpatialPairingOptions& pairing_options,
     const FeatureMatchingOptions& matching_options,
     const TwoViewGeometryOptions& geometry_options,
-    const std::filesystem::path& database_path);
+    const std::filesystem::path& database_path,
+    FeatureMatchingProgressCallback progress_callback = {});
 
 // Match transitive image pairs in a database with existing feature matches.
 // This matcher transitively closes loops/triplets. For example, if image pairs
@@ -130,7 +111,8 @@ std::unique_ptr<Thread> CreateImagePairsFeatureMatcher(
     const ImportedPairingOptions& pairing_options,
     const FeatureMatchingOptions& matching_options,
     const TwoViewGeometryOptions& geometry_options,
-    const std::filesystem::path& database_path);
+    const std::filesystem::path& database_path,
+    FeatureMatchingProgressCallback progress_callback = {});
 
 // Import feature matches from a text file.
 //

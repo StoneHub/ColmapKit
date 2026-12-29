@@ -5,12 +5,12 @@ Installation
 
 You can either download one of the pre-built binaries or build the source code
 manually. Pre-built binaries and other resources can be downloaded from
-https://demuc.de/colmap/.
+https://github.com/colmap/colmap/releases.
 
 An overview of system packages for Linux/Unix/BSD distributions are available at
 https://repology.org/metapackage/colmap/versions. Note that the COLMAP packages
-in the default repositories for Linux/Unix/BSD do not come with CUDA support,
-which requires a manual build from source, as explained further below.
+in the default repositories for Linux/Unix/BSD do not come with CUDA or HIP/ROCm
+support, which requires a manual build from source, as explained further below.
 
 For Mac users, `Homebrew <https://brew.sh>`__ provides a formula for COLMAP with
 pre-compiled binaries or the option to build from source. After installing
@@ -68,7 +68,7 @@ Windows, compute clusters, or if you do not have root access under Linux or Mac.
 Debian/Ubuntu
 -------------
 
-*Recommended dependencies:* CUDA (at least version 11.X)
+*Recommended dependencies:* CUDA (version 12.0 or newer)
 
 Dependencies from the default Ubuntu repositories::
 
@@ -79,7 +79,6 @@ Dependencies from the default Ubuntu repositories::
         build-essential \
         libboost-program-options-dev \
         libboost-graph-dev \
-        libboost-system-dev \
         libeigen3-dev \
         libopenimageio-dev \
         openimageio-tools \
@@ -119,6 +118,43 @@ configuration, specify ``-DCMAKE_CUDA_ARCHITECTURES=native``, if you want to run
 COLMAP only on your current machine (default), "all"/"all-major" to be able to
 distribute to other machines, or a specific CUDA architecture like "75", etc.
 
+To compile with **HIP / ROCm support** instead of CUDA (for AMD GPUs), install
+ROCm following the `AMD ROCm installation guide
+<https://rocm.docs.amd.com/projects/install-on-linux/en/latest/>`__ and ensure
+the ``hip``, ``hiprand``, and ``rocrand`` packages are present (default
+location ``/opt/rocm``). Then pass the following flags at configure time::
+
+    cmake .. -GNinja \
+        -DCUDA_ENABLED=OFF \
+        -DHIP_ENABLED=ON \
+        -DCMAKE_HIP_ARCHITECTURES=gfx90a \
+        -DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++
+
+Set ``CMAKE_HIP_ARCHITECTURES`` to match the target AMD GPU
+(``gfx90a`` for MI200/MI250, ``gfx942`` for MI300, ``gfx1030`` for RDNA2,
+``gfx1100`` for RDNA3, etc.; multiple values can be passed as a
+semicolon-separated list). ``CUDA_ENABLED`` and ``HIP_ENABLED`` are mutually
+exclusive. CMake 3.21 or newer is required for the HIP backend. On RDNA3
+consumer parts where ROCm only officially supports a subset of architectures,
+you may also need ``HSA_OVERRIDE_GFX_VERSION=11.0.0`` in the runtime
+environment. The HIP backend accelerates dense reconstruction
+(``patch_match_stereo``) and GPU SIFT feature extraction and matching; see the
+changelog for ongoing coverage.
+
+If ROCm is installed through a Python wheel / virtualenv (for example AMD's
+TheRock packaging, which puts a ``rocm-sdk`` command on the ``PATH``), the
+install root and target architectures are detected automatically from
+``rocm-sdk path --root`` and ``rocm-sdk targets``, so ``ROCM_PATH`` and
+``CMAKE_HIP_ARCHITECTURES`` need not be set by hand. An explicit
+``-DROCM_PATH`` or a ``ROCM_PATH`` environment variable still takes
+precedence, and CMake's own architecture autodetection sets
+``CMAKE_HIP_ARCHITECTURES`` when a target GPU is visible at configure time.
+Note that the installed ``colmap-config.cmake`` records the ``ROCM_PATH``
+used at build time, so downstream ``find_package(colmap)`` consumers with
+ROCm installed in a different location must pass ``-DROCM_PATH=...``
+explicitly; the ``ROCM_PATH`` environment variable is not consulted once
+that cache entry exists.
+
 Configure and compile COLMAP::
 
     git clone https://github.com/colmap/colmap.git
@@ -128,6 +164,24 @@ Configure and compile COLMAP::
     cmake .. -GNinja -DBLA_VENDOR=Intel10_64lp
     ninja
     sudo ninja install
+
+.. note::
+
+    COLMAP uses ``boost::unordered`` flat/node hash maps for the
+    performance-critical scene and SfM containers. These are data members of
+    classes in public headers, so their layout is part of COLMAP's ABI, and a
+    mismatch between two COLMAP builds loaded into one process produces no link
+    error, only memory corruption. There is therefore no build option to swap
+    them for ``std::unordered_*``.
+
+    ``boost::unordered_node_map`` requires **Boost >= 1.84**, which is newer than
+    the apt Boost on Ubuntu 24.04 (1.83) and earlier. Where the available Boost
+    is new enough it is used as it is and nothing is downloaded. Only where it
+    is too old does the build download a pinned Boost release (about 100 MB) and
+    build the libraries COLMAP uses from source, installing them alongside
+    COLMAP. Only Boost is taken from that copy, so its headers and compiled
+    libraries always match. Pass ``-DFETCH_BOOST=OFF`` to require a new enough
+    system Boost instead and fail at configure time if there is none.
 
 Run COLMAP::
 
@@ -147,6 +201,73 @@ Notice that the ``BLA_VENDOR=Intel10_64lp`` option tells CMake to find Intel's M
 implementation of BLAS. If you decide to compile against OpenBLAS instead of
 MKL, you must install and select the OpenMP version under Debian/Ubuntu because
 of `this issue <https://github.com/facebookresearch/faiss/wiki/Troubleshooting#surprising-faiss-openmp-and-openblas-interaction>`__.
+
+Fedora
+------
+
+*Recommended dependencies:* CUDA (version 12.0 or newer)
+
+Dependencies from the default Fedora repositories::
+
+    sudo dnf install -y \
+        git \
+        cmake \
+        ninja-build \
+        gcc-c++ \
+        boost-devel \
+        eigen3-devel \
+        OpenImageIO-devel \
+        OpenImageIO-utils \
+        metis-devel \
+        glog-devel \
+        gtest-devel \
+        gmock-devel \
+        sqlite-devel \
+        glew-devel \
+        qt6-qtbase-devel \
+        qt6-qtsvg-devel \
+        CGAL-devel \
+        ceres-solver-devel \
+        suitesparse-devel \
+        suitesparse-static \
+        libcurl-devel \
+        openssl-devel \
+        openblas-devel
+    # suitesparse-static is required even for a dynamic build, because Fedora's
+    # SuiteSparse CMake config references the static targets file regardless of
+    # link type. This can be dropped once Fedora ships SuiteSparse >= 7.11.0 with
+    # its separated static config.
+
+Alternatively, you can also build against Qt 5 instead of Qt 6 using::
+
+    qt5-qtbase-devel qt5-qtsvg-devel
+
+To compile with **CUDA support**, install the CUDA toolkit from NVIDIA's official
+Fedora repository, which (unlike the plain ``cuda`` meta-package) preserves an
+existing NVIDIA driver. Replace ``<VERSION>`` with your Fedora release, e.g.
+``43``::
+
+    sudo dnf config-manager addrepo --from-repofile=https://developer.download.nvidia.com/compute/cuda/repos/fedora<VERSION>/x86_64/cuda-fedora<VERSION>.repo
+    sudo dnf install -y cuda-toolkit
+
+During CMake configuration, specify ``-DCMAKE_CUDA_ARCHITECTURES=native``, if you
+want to run COLMAP only on your current machine (default), "all"/"all-major" to be
+able to distribute to other machines, or a specific CUDA architecture like "89", etc.
+
+Configure and compile COLMAP::
+
+    git clone https://github.com/colmap/colmap.git
+    cd colmap
+    mkdir build
+    cd build
+    cmake .. -GNinja -DCMAKE_CUDA_ARCHITECTURES=native
+    ninja
+    sudo ninja install
+
+Run COLMAP::
+
+    colmap -h
+    colmap gui
 
 Mac
 ---
@@ -197,7 +318,7 @@ Run COLMAP::
 Windows
 -------
 
-*Recommended dependencies:* CUDA (at least version 11.X), Visual Studio 2019 or newer
+*Recommended dependencies:* CUDA (version 12.0 or newer), Visual Studio 2022 or newer
 
 On Windows, the recommended way is to build COLMAP using VCPKG::
 
@@ -232,7 +353,7 @@ x64-windows, etc.). To compile with CUDA support and to build all tests::
     ./vcpkg install colmap[cuda,tests]:x64-linux
 
 The above commands will build the latest release version of COLMAP. To compile
-the latest commit in the dev branch, you can use the following options::
+the latest commit on the ``main`` branch, you can use the following options::
 
     ./vcpkg install colmap:x64-linux --head
 
@@ -272,10 +393,8 @@ Install miniconda and run the following commands. You can replace ``conda`` with
         glew \
         sqlite \
         cgal-cpp \
-        mesa-libgl-devel-cos7-x86_64 \
-        cuda-compiler==12.6.2 \
+        cuda-compiler \
         cuda-cudart-dev \
-        cuda-nvrtc-dev \
         libcurand-dev
 
     git clone https://github.com/colmap/colmap.git
@@ -296,19 +415,20 @@ Library
 If you want to include and link COLMAP against your own library, the easiest way
 is to use CMake as a build configuration tool. After configuring the COLMAP
 build and running ``ninja/make install``, COLMAP automatically installs all
-headers to ``${CMAKE_INSTALL_PREFIX}/include/colmap``, all libraries to
-``${CMAKE_INSTALL_PREFIX}/lib/colmap``, and the CMake configuration to
+headers to ``${CMAKE_INSTALL_PREFIX}/include/colmap``, shared and static libraries
+to the configured ``CMAKE_INSTALL_LIBDIR`` (usually ``lib``), Windows DLLs to
+``CMAKE_INSTALL_BINDIR``, and the CMake configuration to
 ``${CMAKE_INSTALL_PREFIX}/share/colmap``.
 
 For example, compiling your own source code against COLMAP is as simple as
 using the following ``CMakeLists.txt``::
 
-    cmake_minimum_required(VERSION 3.10)
+    cmake_minimum_required(VERSION 3.21)
 
     project(SampleProject)
 
     find_package(colmap REQUIRED)
-    # or to require a specific version: find_package(colmap 3.4 REQUIRED)
+    # or to require a specific version: find_package(colmap 4.0 REQUIRED)
 
     add_executable(hello_world hello_world.cc)
     target_link_libraries(hello_world colmap::colmap)
@@ -405,9 +525,16 @@ Documentation
         make latexpdf
         open _build/pdf/COLMAP.pdf
 
-3. Clone the website repository `colmap/colmap.github.io <https://github.com/colmap/colmap.github.io>`__.
-4. Copy the contents of the generated files at ``_build/html`` to the cloned repository root.
-5. Create a pull request to the `colmap/colmap.github.io <https://github.com/colmap/colmap.github.io>`__
-   repository with the updated files.
-6. (Optional, if main release) Copy the previous release as legacy to the "legacy" folder,
-   under a folder with the release number `see here <https://github.com/colmap/colmap.github.io/tree/master/legacy>`__.
+Publishing to the website (`colmap.github.io <https://colmap.github.io/>`__) is
+automated: whenever documentation-relevant files change on ``main``, the CI
+pipeline builds these docs and pushes the result to the ``master`` branch of the
+`colmap/colmap.github.io <https://github.com/colmap/colmap.github.io>`__
+repository. Pull requests that touch the docs build them too and upload the
+generated HTML as a downloadable ``docs-preview`` artifact for review, without
+publishing. The manual steps above are therefore only needed to preview the docs
+locally.
+
+For a main release, still copy the previous release as legacy to the "legacy"
+folder in the website repository, under a folder with the release number
+(`see here <https://github.com/colmap/colmap.github.io/tree/master/legacy>`__).
+The automated deploy preserves the existing ``legacy`` folder.

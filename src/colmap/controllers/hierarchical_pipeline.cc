@@ -1,37 +1,11 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/controllers/hierarchical_pipeline.h"
 
 #include "colmap/scene/database.h"
 #include "colmap/scene/scene_clustering.h"
 #include "colmap/sfm/observation_manager.h"
+#include "colmap/util/hash_containers.h"
 #include "colmap/util/misc.h"
 #include "colmap/util/threading.h"
 #include "colmap/util/timer.h"
@@ -40,8 +14,8 @@ namespace colmap {
 namespace {
 
 void MergeClusters(const SceneClustering::Cluster& cluster,
-                   std::unordered_map<const SceneClustering::Cluster*,
-                                      std::shared_ptr<ReconstructionManager>>*
+                   NodeHashMap<const SceneClustering::Cluster*,
+                               std::shared_ptr<ReconstructionManager>>*
                        reconstruction_managers) {
   // Extract all reconstructions from all child clusters.
   std::vector<std::shared_ptr<Reconstruction>> reconstructions;
@@ -102,7 +76,7 @@ void MergeClusters(const SceneClustering::Cluster& cluster,
 
 }  // namespace
 
-bool HierarchicalPipeline::Options::Check() const {
+bool HierarchicalPipelineOptions::Check() const {
   CHECK_OPTION_GT(init_num_trials, -1);
   CHECK_OPTION_GE(num_threads, -1);
   CHECK_OPTION_GE(num_workers, -1);
@@ -113,7 +87,7 @@ bool HierarchicalPipeline::Options::Check() const {
 }
 
 HierarchicalPipeline::HierarchicalPipeline(
-    const Options& options,
+    const HierarchicalPipelineOptions& options,
     std::shared_ptr<Database> database,
     std::shared_ptr<ReconstructionManager> reconstruction_manager)
     : options_(options),
@@ -151,12 +125,6 @@ void HierarchicalPipeline::Run() {
   //////////////////////////////////////////////////////////////////////////////
   // Cluster scene graph
   //////////////////////////////////////////////////////////////////////////////
-
-  std::unordered_map<image_t, std::string> image_id_to_name;
-  image_id_to_name.reserve(database_cache_->NumImages());
-  for (const auto& [image_id, image] : database_cache_->Images()) {
-    image_id_to_name.emplace(image_id, image.Name());
-  }
 
   SceneClustering scene_clustering =
       SceneClustering::Create(options_.clustering_options, *database_cache_);
@@ -199,7 +167,7 @@ void HierarchicalPipeline::Run() {
 
   // Function to reconstruct one cluster using incremental mapping.
   auto ReconstructCluster =
-      [this, &image_id_to_name, num_threads_per_worker](
+      [this, num_threads_per_worker](
           const SceneClustering::Cluster& cluster,
           std::shared_ptr<ReconstructionManager> reconstruction_manager) {
         if (cluster.image_ids.empty()) {
@@ -213,19 +181,18 @@ void HierarchicalPipeline::Run() {
         incremental_options->init_num_trials = options_.init_num_trials;
         incremental_options->num_threads = num_threads_per_worker;
 
-        std::unordered_set<std::string> cluster_image_names;
-        cluster_image_names.reserve(cluster.image_ids.size());
-        for (const image_t image_id : cluster.image_ids) {
-          cluster_image_names.insert(image_id_to_name.at(image_id));
-        }
-
         // Create a filtered database cache for this cluster.
+        const DatabaseCache& database_cache = *database_cache_;
         DatabaseCache::Options cluster_cache_options;
         cluster_cache_options.min_num_matches =
             static_cast<size_t>(options_.incremental_options.min_num_matches);
-        cluster_cache_options.image_names = cluster_image_names;
+        cluster_cache_options.image_names.reserve(cluster.image_ids.size());
+        for (const image_t image_id : cluster.image_ids) {
+          cluster_cache_options.image_names.insert(
+              database_cache.Image(image_id).Name());
+        }
         auto cluster_database_cache = DatabaseCache::CreateFromCache(
-            *database_cache_, cluster_cache_options);
+            database_cache, cluster_cache_options);
 
         IncrementalPipeline mapper(std::move(incremental_options),
                                    std::move(cluster_database_cache),
@@ -244,8 +211,8 @@ void HierarchicalPipeline::Run() {
 
   // Start the reconstruction workers. Use a separate reconstruction manager per
   // thread to avoid race conditions.
-  std::unordered_map<const SceneClustering::Cluster*,
-                     std::shared_ptr<ReconstructionManager>>
+  NodeHashMap<const SceneClustering::Cluster*,
+              std::shared_ptr<ReconstructionManager>>
       reconstruction_managers;
   reconstruction_managers.reserve(leaf_clusters.size());
 

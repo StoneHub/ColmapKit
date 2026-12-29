@@ -1,13 +1,15 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
 [CmdletBinding()]
 param (
     [Parameter(Mandatory = $true)]
     [string] $Destination
 )
 
-$version = "4.12.1"
+$version = "4.14.1"
 $folder="ccache-$version-windows-x86_64"
 $url = "https://github.com/ccache/ccache/releases/download/v$version/$folder.zip"
-$expectedSha256 = "98AEA520D66905B8BA7A8E648A4CC0CA941D5E119D441F1E879A4A9045BF18F6"
+$expectedSha256 = "6219F3865CA59AEC41EE4B678DF171D5D35855ECB2B6DBBBD20690B3A68AF7B4"
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest

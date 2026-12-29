@@ -8,6 +8,10 @@ PACKAGE_ROOT="${COLMAPKIT_IOS_PACKAGE_ROOT:-"$ROOT_DIR/dist/colmapkit-ios"}"
 XCFRAMEWORK_PATH="$PACKAGE_ROOT/ColmapKit.xcframework"
 GENERATOR="${CMAKE_GENERATOR:-Ninja}"
 IOS_DEPLOYMENT_TARGET="${IOS_DEPLOYMENT_TARGET:-18.0}"
+SIFT_METAL_ENABLED="${SIFT_METAL_ENABLED:-OFF}"
+COLMAPKIT_RELEASE_VERSION="${COLMAPKIT_RELEASE_VERSION:-0.3.0-dev}"
+COLMAPKIT_FRAMEWORK_VERSION="${COLMAPKIT_FRAMEWORK_VERSION:-0.3.0}"
+COLMAPKIT_FRAMEWORK_BUILD_VERSION="${COLMAPKIT_FRAMEWORK_BUILD_VERSION:-1}"
 COLMAPKIT_CLEAN="${COLMAPKIT_CLEAN:-ON}"
 COLMAPKIT_IOS_STRICT_DEPS="${COLMAPKIT_IOS_STRICT_DEPS:-ON}"
 COLMAPKIT_IOS_BUILD="${COLMAPKIT_IOS_BUILD:-ON}"
@@ -69,6 +73,9 @@ Settings:
 - vcpkg overlay triplets: ${COLMAPKIT_VCPKG_OVERLAY_TRIPLETS:-unset}
 - vcpkg overlay ports: ${COLMAPKIT_VCPKG_OVERLAY_PORTS:-unset}
 - vcpkg default manifest features disabled: $COLMAPKIT_IOS_VCPKG_MANIFEST_NO_DEFAULT_FEATURES
+- SiftMetal compiled and packaged: $SIFT_METAL_ENABLED
+- ColmapKit release identity: $COLMAPKIT_RELEASE_VERSION
+- Apple framework version/build: $COLMAPKIT_FRAMEWORK_VERSION/$COLMAPKIT_FRAMEWORK_BUILD_VERSION
 
 SUMMARY
 
@@ -124,6 +131,10 @@ run_slice() {
     -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
     -DCMAKE_BUILD_TYPE=Release
     -DCOLMAPKIT_FRAMEWORK_ENABLED=ON
+    -DCOLMAPKIT_SOURCE_REVISION="${COLMAPKIT_SOURCE_REVISION:-}"
+    -DCOLMAPKIT_RELEASE_VERSION="$COLMAPKIT_RELEASE_VERSION"
+    -DCOLMAPKIT_FRAMEWORK_VERSION="$COLMAPKIT_FRAMEWORK_VERSION"
+    -DCOLMAPKIT_FRAMEWORK_BUILD_VERSION="$COLMAPKIT_FRAMEWORK_BUILD_VERSION"
     -DGUI_ENABLED=OFF
     -DCUDA_ENABLED=OFF
     -DOPENGL_ENABLED=OFF
@@ -134,7 +145,7 @@ run_slice() {
     -DTESTS_ENABLED=OFF
     -DOPENMP_ENABLED=OFF
     -DMETAL_ENABLED=ON
-    -DSIFT_METAL_ENABLED=OFF
+    -DSIFT_METAL_ENABLED="$SIFT_METAL_ENABLED"
     -DBUILD_SHARED_LIBS=OFF
   )
 
@@ -233,12 +244,18 @@ audit_framework() {
   local framework="$2"
   local expected_platform="$3"
   local binary="$framework/ColmapKit"
+  local metallib
+  metallib="$(find "$framework" -type f -name sift.metallib -print -quit)"
 
   if [[ ! -f "$binary" ||
         ! -f "$framework/Headers/colmapkit.h" ||
         ! -f "$framework/Modules/module.modulemap" ||
         ! -f "$framework/Info.plist" ]]; then
     append_summary "- $label audit: failed (framework bundle is incomplete)"
+    return 1
+  fi
+  if [[ -n "$metallib" ]]; then
+    append_summary "- $label audit: failed (unexpected sidecar sift.metallib; SiftMetal shaders are embedded offline)"
     return 1
   fi
 
@@ -292,10 +309,37 @@ audit_framework() {
     ColmapKitVersion \
     ColmapKitInitialize \
     ColmapKitRunSparseReconstruction \
+    ColmapKitRunPointFiltering \
+    ColmapKitRunModelCropping \
+    ColmapKitRunModelConversion \
     ColmapKitStartSparseReconstruction \
     ColmapKitCancelSparseReconstruction \
     ColmapKitWaitSparseReconstruction \
-    ColmapKitReleaseSparseReconstructionJob; do
+    ColmapKitReleaseSparseReconstructionJob \
+    ColmapKitGetABIVersionV2 \
+    ColmapKitGetReleaseVersionV2 \
+    ColmapKitGetEngineBuildIdentityV2 \
+    ColmapKitRunTrackedPoseReconstructionV2 \
+    ColmapKitStartTrackedPoseReconstructionV2 \
+    ColmapKitCancelTrackedPoseReconstructionV2 \
+    ColmapKitWaitTrackedPoseReconstructionV2 \
+    ColmapKitReleaseTrackedPoseReconstructionJobV2 \
+    ColmapKitRunRGBGaussianPriorV2 \
+    ColmapKitStartRGBGaussianPriorV2 \
+    ColmapKitCancelRGBGaussianPriorV2 \
+    ColmapKitWaitRGBGaussianPriorV2 \
+    ColmapKitReleaseRGBGaussianPriorJobV2 \
+    ColmapKitCreateFrameFeatureExtractorV1 \
+    ColmapKitStartFrameFeatureExtractionV1 \
+    ColmapKitCancelFrameFeatureExtractionV1 \
+    ColmapKitWaitFrameFeatureExtractionV1 \
+    ColmapKitReleaseFrameFeatureJobV1 \
+    ColmapKitReleaseFrameFeatureExtractorV1 \
+    ColmapKitValidateFrameFeatureArtifactV1 \
+    ColmapKitStartFrameFeatureImportV1 \
+    ColmapKitCancelFrameFeatureImportV1 \
+    ColmapKitWaitFrameFeatureImportV1 \
+    ColmapKitReleaseFrameFeatureImportJobV1; do
     if ! grep -Eq "[[:space:]]_${symbol}$" <<< "$symbols_output"; then
       append_summary "- $label audit: failed (missing exported symbol $symbol)"
       return 1
@@ -309,6 +353,10 @@ audit_framework() {
     printf '%s\n\n' "$build_output"
     printf '%s\n\n' "$linkage_output"
     printf '%s\n' "$symbols_output"
+    if [[ "$SIFT_METAL_ENABLED" == "ON" ]]; then
+      printf '\nSiftMetal library:\n'
+      printf 'embedded offline in binary (no sidecar sift.metallib)\n'
+    fi
   } >> "$PACKAGE_ROOT/framework-audit.txt"
 
   append_summary "- $label audit: passed"
@@ -375,9 +423,37 @@ package_xcframework() {
     local smoke_log="$smoke_root/build.log"
     local module_cache="$smoke_root/module-cache"
     mkdir -p "$module_cache"
-    cat > "$smoke_source" <<'SWIFT'
+    cat > "$smoke_source" <<SWIFT
 import ColmapKit
 
+_ = ColmapKitRunSparseReconstruction
+_ = ColmapKitRunPointFiltering
+_ = ColmapKitRunModelCropping
+_ = ColmapKitRunModelConversion
+_ = ColmapKitRunTrackedPoseReconstructionV2
+_ = ColmapKitStartTrackedPoseReconstructionV2
+_ = ColmapKitCancelTrackedPoseReconstructionV2
+_ = ColmapKitWaitTrackedPoseReconstructionV2
+_ = ColmapKitReleaseTrackedPoseReconstructionJobV2
+_ = ColmapKitRunRGBGaussianPriorV2
+_ = ColmapKitStartRGBGaussianPriorV2
+_ = ColmapKitCancelRGBGaussianPriorV2
+_ = ColmapKitWaitRGBGaussianPriorV2
+_ = ColmapKitReleaseRGBGaussianPriorJobV2
+_ = ColmapKitCreateFrameFeatureExtractorV1
+_ = ColmapKitStartFrameFeatureExtractionV1
+_ = ColmapKitCancelFrameFeatureExtractionV1
+_ = ColmapKitWaitFrameFeatureExtractionV1
+_ = ColmapKitReleaseFrameFeatureJobV1
+_ = ColmapKitReleaseFrameFeatureExtractorV1
+_ = ColmapKitValidateFrameFeatureArtifactV1
+_ = ColmapKitStartFrameFeatureImportV1
+_ = ColmapKitCancelFrameFeatureImportV1
+_ = ColmapKitWaitFrameFeatureImportV1
+_ = ColmapKitReleaseFrameFeatureImportJobV1
+precondition(ColmapKitGetABIVersionV2() == 2)
+precondition(String(cString: ColmapKitGetReleaseVersionV2()) == "$COLMAPKIT_RELEASE_VERSION")
+precondition(!String(cString: ColmapKitGetEngineBuildIdentityV2()).isEmpty)
 let version = String(cString: ColmapKitVersion())
 precondition(!version.isEmpty)
 SWIFT

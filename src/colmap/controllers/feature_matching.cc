@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/controllers/feature_matching.h"
 
@@ -35,6 +8,7 @@
 #include "colmap/feature/utils.h"
 #include "colmap/scene/database.h"
 #include "colmap/util/file.h"
+#include "colmap/util/hash_containers.h"
 #include "colmap/util/misc.h"
 #include "colmap/util/timer.h"
 
@@ -47,12 +21,12 @@ void RigVerification(const std::shared_ptr<Database>& database,
                      const std::shared_ptr<FeatureMatcherCache>& cache,
                      const TwoViewGeometryOptions& geometry_options,
                      const int num_threads) {
-  std::unordered_map<rig_t, Rig> rigs;
+  NodeHashMap<rig_t, Rig> rigs;
   for (auto& rig : database->ReadAllRigs()) {
     rigs[rig.RigId()] = std::move(rig);
   }
 
-  std::unordered_map<image_t, frame_t> image_to_frame_ids;
+  NodeHashMap<image_t, frame_t> image_to_frame_ids;
   for (const auto& frame : database->ReadAllFrames()) {
     for (const data_t& data_id : frame.ImageIds()) {
       image_to_frame_ids[data_id.id] = frame.FrameId();
@@ -100,9 +74,9 @@ void RigVerification(const std::shared_ptr<Database>& database,
       const Rig& rig1 = rigs.at(frame1.RigId());
       const Rig& rig2 = rigs.at(frame2.RigId());
 
-      std::unordered_map<image_t, Image> images;
+      NodeHashMap<image_t, Image> images;
       images.reserve(frame1.NumDataIds() + frame2.NumDataIds());
-      std::unordered_map<camera_t, Camera> cameras;
+      NodeHashMap<camera_t, Camera> cameras;
       cameras.reserve(images.size());
       auto add_images_and_cameras = [&cache, &images, &cameras](
                                         const Frame& frame) {
@@ -159,7 +133,8 @@ class FeatureMatcherThread : public Thread {
       const typename PairGeneratorType::PairingOptions& pairing_options,
       const FeatureMatchingOptions& matching_options,
       const TwoViewGeometryOptions& geometry_options,
-      const std::filesystem::path& database_path) {
+      const std::filesystem::path& database_path,
+      FeatureMatchingProgressCallback progress_callback = {}) {
     auto database = Database::Open(database_path);
     auto cache = std::make_shared<FeatureMatcherCache>(
         pairing_options.CacheSize(), database);
@@ -170,7 +145,8 @@ class FeatureMatcherThread : public Thread {
         cache,
         [pairing_options, cache]() {
           return std::make_unique<PairGeneratorType>(pairing_options, cache);
-        });
+        },
+        std::move(progress_callback));
   }
 
   using PairGeneratorFactory = std::function<std::unique_ptr<PairGenerator>()>;
@@ -179,12 +155,14 @@ class FeatureMatcherThread : public Thread {
                        const TwoViewGeometryOptions& geometry_options,
                        std::shared_ptr<Database> database,
                        std::shared_ptr<FeatureMatcherCache> cache,
-                       PairGeneratorFactory pair_generator_factory)
+                       PairGeneratorFactory pair_generator_factory,
+                       FeatureMatchingProgressCallback progress_callback)
       : matching_options_(matching_options),
         geometry_options_(geometry_options),
         database_(std::move(database)),
         cache_(std::move(cache)),
         pair_generator_factory_(std::move(pair_generator_factory)),
+        progress_callback_(std::move(progress_callback)),
         matcher_(matching_options, geometry_options, cache_) {
     THROW_CHECK(matching_options.Check());
     THROW_CHECK(geometry_options.Check());
@@ -214,6 +192,9 @@ class FeatureMatcherThread : public Thread {
       const std::vector<std::pair<image_t, image_t>> image_pairs =
           pair_generator->Next();
       matcher_.Match(image_pairs);
+      if (progress_callback_) {
+        progress_callback_(image_pairs.size());
+      }
       LOG(INFO) << StringPrintf("in %.3fs", timer.ElapsedSeconds());
     }
 
@@ -238,6 +219,7 @@ class FeatureMatcherThread : public Thread {
   const std::shared_ptr<Database> database_;
   const std::shared_ptr<FeatureMatcherCache> cache_;
   const PairGeneratorFactory pair_generator_factory_;
+  const FeatureMatchingProgressCallback progress_callback_;
   FeatureMatcherController matcher_;
 };
 
@@ -330,9 +312,14 @@ std::unique_ptr<Thread> CreateExhaustiveFeatureMatcher(
     const ExhaustivePairingOptions& pairing_options,
     const FeatureMatchingOptions& matching_options,
     const TwoViewGeometryOptions& geometry_options,
-    const std::filesystem::path& database_path) {
+    const std::filesystem::path& database_path,
+    FeatureMatchingProgressCallback progress_callback) {
   return FeatureMatcherThread::Create<ExhaustivePairGenerator>(
-      pairing_options, matching_options, geometry_options, database_path);
+      pairing_options,
+      matching_options,
+      geometry_options,
+      database_path,
+      std::move(progress_callback));
 }
 
 std::unique_ptr<Thread> CreateVocabTreeFeatureMatcher(
@@ -348,18 +335,28 @@ std::unique_ptr<Thread> CreateSequentialFeatureMatcher(
     const SequentialPairingOptions& pairing_options,
     const FeatureMatchingOptions& matching_options,
     const TwoViewGeometryOptions& geometry_options,
-    const std::filesystem::path& database_path) {
+    const std::filesystem::path& database_path,
+    FeatureMatchingProgressCallback progress_callback) {
   return FeatureMatcherThread::Create<SequentialPairGenerator>(
-      pairing_options, matching_options, geometry_options, database_path);
+      pairing_options,
+      matching_options,
+      geometry_options,
+      database_path,
+      std::move(progress_callback));
 }
 
 std::unique_ptr<Thread> CreateSpatialFeatureMatcher(
     const SpatialPairingOptions& pairing_options,
     const FeatureMatchingOptions& matching_options,
     const TwoViewGeometryOptions& geometry_options,
-    const std::filesystem::path& database_path) {
+    const std::filesystem::path& database_path,
+    FeatureMatchingProgressCallback progress_callback) {
   return FeatureMatcherThread::Create<SpatialPairGenerator>(
-      pairing_options, matching_options, geometry_options, database_path);
+      pairing_options,
+      matching_options,
+      geometry_options,
+      database_path,
+      std::move(progress_callback));
 }
 
 std::unique_ptr<Thread> CreateTransitiveFeatureMatcher(
@@ -375,9 +372,14 @@ std::unique_ptr<Thread> CreateImagePairsFeatureMatcher(
     const ImportedPairingOptions& pairing_options,
     const FeatureMatchingOptions& matching_options,
     const TwoViewGeometryOptions& geometry_options,
-    const std::filesystem::path& database_path) {
+    const std::filesystem::path& database_path,
+    FeatureMatchingProgressCallback progress_callback) {
   return FeatureMatcherThread::Create<ImportedPairGenerator>(
-      pairing_options, matching_options, geometry_options, database_path);
+      pairing_options,
+      matching_options,
+      geometry_options,
+      database_path,
+      std::move(progress_callback));
 }
 
 namespace {
@@ -389,7 +391,6 @@ class FeaturePairsFeatureMatcher : public Thread {
                              const TwoViewGeometryOptions& geometry_options,
                              const std::filesystem::path& database_path)
       : options_(pairing_options),
-        matching_options_(matching_options),
         geometry_options_(geometry_options),
         database_(Database::Open(database_path)),
         cache_(std::make_shared<FeatureMatcherCache>(/*cache_size=*/100,
@@ -405,7 +406,7 @@ class FeaturePairsFeatureMatcher : public Thread {
     Timer run_timer;
     run_timer.Start();
 
-    std::unordered_map<std::string, const Image*> image_name_to_image;
+    NodeHashMap<std::string, const Image*> image_name_to_image;
     image_name_to_image.reserve(cache_->GetImageIds().size());
     for (const auto image_id : cache_->GetImageIds()) {
       const auto& image = cache_->GetImage(image_id);
@@ -414,6 +415,7 @@ class FeaturePairsFeatureMatcher : public Thread {
 
     std::ifstream file(options_.match_list_path);
     THROW_CHECK_FILE_OPEN(file, options_.match_list_path);
+    SetFullPrecTextStream(file);
 
     std::string line;
     while (std::getline(file, line)) {
@@ -428,6 +430,7 @@ class FeaturePairsFeatureMatcher : public Thread {
       }
 
       std::istringstream line_stream(line);
+      SetFullPrecTextStream(line_stream);
 
       std::string image_name1, image_name2;
       try {
@@ -470,6 +473,7 @@ class FeaturePairsFeatureMatcher : public Thread {
         }
 
         std::istringstream line_stream(line);
+        SetFullPrecTextStream(line_stream);
 
         FeatureMatch match;
         try {
@@ -507,7 +511,7 @@ class FeaturePairsFeatureMatcher : public Thread {
                                     geometry_options_);
 
       } else {
-        if (camera1.has_prior_focal_length && camera2.has_prior_focal_length) {
+        if (camera1.HasPriorFocalLength() && camera2.HasPriorFocalLength()) {
           two_view_geometry.config = TwoViewGeometry::CALIBRATED;
         } else {
           two_view_geometry.config = TwoViewGeometry::UNCALIBRATED;
@@ -523,7 +527,6 @@ class FeaturePairsFeatureMatcher : public Thread {
   }
 
   const FeaturePairsMatchingOptions options_;
-  const FeatureMatchingOptions matching_options_;
   const TwoViewGeometryOptions geometry_options_;
   const std::shared_ptr<Database> database_;
   const std::shared_ptr<FeatureMatcherCache> cache_;

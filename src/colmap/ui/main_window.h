@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #pragma once
 
@@ -36,7 +9,6 @@
 #include "colmap/ui/dense_reconstruction_widget.h"
 #include "colmap/ui/feature_extraction_widget.h"
 #include "colmap/ui/feature_matching_widget.h"
-#include "colmap/ui/license_widget.h"
 #include "colmap/ui/log_widget.h"
 #include "colmap/ui/match_matrix_widget.h"
 #include "colmap/ui/model_viewer_widget.h"
@@ -47,6 +19,7 @@
 #include "colmap/ui/render_options_widget.h"
 #include "colmap/ui/undistortion_widget.h"
 #include "colmap/util/controller_thread.h"
+#include "colmap/util/threading.h"
 
 #include <QtCore>
 #include <QtGui>
@@ -78,7 +51,9 @@ class MainWindow : public QMainWindow {
   void CreateMenus();
   void CreateToolbar();
   void CreateStatusbar();
-  void CreateControllers();
+  void CreateMapperController();
+  void StopMapperController();
+  void ResetMapperController();
 
   void HandleDragEvent(QDropEvent* event);
 
@@ -107,6 +82,10 @@ class MainWindow : public QMainWindow {
   void ReconstructionReset();
   void ReconstructionOptions();
   void ReconstructionFinish();
+  // Enables/disables the Step and Pause controls based on the selected mapper:
+  // both are usable for incremental and global mapping (the latter pausing
+  // between stages), but disabled for hierarchical mapping.
+  void UpdateMapperControls();
   void ReconstructionNormalize();
   bool ReconstructionOverwrite();
 
@@ -140,6 +119,7 @@ class MainWindow : public QMainWindow {
   void About();
   void Documentation();
   void Support();
+  void License();
 
   void ShowInvalidProjectError();
   void UpdateTimer();
@@ -152,7 +132,8 @@ class MainWindow : public QMainWindow {
   OptionManager options_;
 
   std::shared_ptr<ReconstructionManager> reconstruction_manager_;
-  std::unique_ptr<ControllerThread<IncrementalPipeline>> mapper_controller_;
+  std::unique_ptr<Thread> mapper_controller_;
+  MapperType mapper_type_ = MapperType::INCREMENTAL;
 
   Timer timer_;
 
@@ -171,7 +152,6 @@ class MainWindow : public QMainWindow {
   ReconstructionManagerWidget* reconstruction_manager_widget_;
   ReconstructionStatsWidget* reconstruction_stats_widget_;
   MatchMatrixWidget* match_matrix_widget_;
-  LicenseWidget* license_widget_;
   ThreadControlWidget* thread_control_widget_;
 
   QToolBar* file_toolbar_;

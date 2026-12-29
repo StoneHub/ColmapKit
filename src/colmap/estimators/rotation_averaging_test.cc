@@ -1,44 +1,21 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/estimators/rotation_averaging.h"
 
+#include "colmap/estimators/rotation_averaging_l1_irls.h"
+#include "colmap/estimators/two_view_rotation_covariance.h"
 #include "colmap/math/math.h"
 #include "colmap/math/random.h"
 #include "colmap/scene/database_cache.h"
 #include "colmap/scene/database_sqlite.h"
 #include "colmap/scene/pose_graph.h"
 #include "colmap/scene/synthetic.h"
+#include "colmap/util/hash_containers.h"
 
 #include <map>
 #include <utility>
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 namespace colmap {
@@ -107,6 +84,28 @@ void ExpectEqualRotations(const Reconstruction& gt,
   }
 }
 
+// Gauge-invariant mean rotation error (in degrees) over all registered image
+// pairs, comparing the computed relative rotations against the ground truth.
+double MeanRelativeRotationErrorDeg(const Reconstruction& gt,
+                                    const Reconstruction& computed) {
+  const std::vector<image_t> reg_image_ids = gt.RegImageIds();
+  double total_error_rad = 0;
+  int count = 0;
+  for (size_t i = 0; i < reg_image_ids.size(); i++) {
+    for (size_t j = 0; j < i; j++) {
+      const Eigen::Quaterniond rel =
+          computed.Image(reg_image_ids[j]).CamFromWorld().rotation() *
+          computed.Image(reg_image_ids[i]).CamFromWorld().rotation().inverse();
+      const Eigen::Quaterniond rel_gt =
+          gt.Image(reg_image_ids[j]).CamFromWorld().rotation() *
+          gt.Image(reg_image_ids[i]).CamFromWorld().rotation().inverse();
+      total_error_rad += rel.angularDistance(rel_gt);
+      count++;
+    }
+  }
+  return RadToDeg(total_error_rad / count);
+}
+
 void ResetSensorsFromRig(Reconstruction& reconstruction) {
   for (const auto& [rig_id, rig] : reconstruction.Rigs()) {
     for (const auto& [sensor_id, sensor] : rig.NonRefSensors()) {
@@ -126,19 +125,159 @@ void RunAndVerifyRotationAveraging(const Reconstruction& gt_reconstruction,
   for (const bool use_gravity : use_gravity_values) {
     Reconstruction reconstruction_copy = reconstruction;
     PoseGraph pose_graph_copy = pose_graph;
-    RunRotationAveraging(CreateRATestOptions(use_gravity),
-                         pose_graph_copy,
-                         reconstruction_copy,
-                         pose_priors);
+    ASSERT_TRUE(RunRotationAveraging(CreateRATestOptions(use_gravity),
+                                     pose_graph_copy,
+                                     reconstruction_copy,
+                                     pose_priors));
 
     ExpectEqualRotations(
         gt_reconstruction, reconstruction_copy, max_rotation_error_deg);
+
+    // The CERES backend falls back to L1_IRLS when gravity priors are used.
+    Reconstruction ceres_reconstruction = reconstruction;
+    PoseGraph ceres_pose_graph = pose_graph;
+    RotationEstimatorOptions ceres_options = CreateRATestOptions(use_gravity);
+    ceres_options.backend = RotationAveragingBackend::CERES;
+    ASSERT_TRUE(RunRotationAveraging(
+        ceres_options, ceres_pose_graph, ceres_reconstruction, pose_priors));
+    ExpectEqualRotations(
+        gt_reconstruction, ceres_reconstruction, max_rotation_error_deg);
   }
 }
 
-TEST(RotationAveraging, WithoutNoise) {
-  SetPRNGSeed(1);
+TEST(RotationAveraging, InitializeFrameConnectedRig) {
+  for (const int num_cameras : {2, 3}) {
+    SCOPED_TRACE(num_cameras);
+    SyntheticDatasetOptions options;
+    options.num_rigs = 1;
+    options.num_cameras_per_rig = num_cameras;
+    options.num_frames_per_rig = 3;
+    options.num_points3D = 0;
+    options.sensor_from_rig_rotation_stddev = 20.;
+    Reconstruction truth;
+    SynthesizeDataset(options, &truth);
+    Reconstruction reconstruction = truth;
+    FlatHashSet<image_t> image_ids;
+    for (const auto& [image_id, image] : reconstruction.Images()) {
+      image_ids.insert(image_id);
+      reconstruction.Frame(image.FrameId()).ResetPose();
+    }
+    PoseGraph pose_graph;
+    const auto add_edge = [&](image_t image_id1, image_t image_id2) {
+      pose_graph
+          .AddEdge(
+              image_id1,
+              image_id2,
+              PoseGraph::Edge(truth.Image(image_id2).CamFromWorld() *
+                              Inverse(truth.Image(image_id1).CamFromWorld())))
+          .num_matches = 100;
+    };
+    // The chain only connects if cameras in the same frame are linked.
+    for (image_t frame_id = 1; frame_id < 3; ++frame_id) {
+      add_edge((frame_id - 1) * num_cameras + 1, frame_id * num_cameras + 2);
+    }
+    if (num_cameras == 3) {
+      // An unknown sensor must not disable the known pair's connectivity.
+      reconstruction.Rig(1).ResetSensorFromRig(sensor_t(SensorType::CAMERA, 3));
+      for (image_t frame_id = 1; frame_id <= 3; ++frame_id) {
+        add_edge((frame_id - 1) * num_cameras + 1, frame_id * num_cameras);
+      }
+    }
 
+    // A conflicting measured rotation must not override the rig calibration.
+    pose_graph.AddEdge(1, 2, PoseGraph::Edge(Rigid3d())).num_matches = 1000;
+    pose_graph.AddEdge(2, num_cameras + 1, PoseGraph::Edge(Rigid3d()))
+        .num_matches = 1;
+    pose_graph.AddRigEdges(reconstruction, image_ids);
+    EXPECT_TRUE(pose_graph.GetEdge(1, 2).prior);
+    EXPECT_EQ(pose_graph.GetEdge(1, 2).num_matches, 1000);
+    EXPECT_FALSE(pose_graph.GetEdge(1, num_cameras + 2).prior);
+    FilterEdgesByRelativeRotation(pose_graph, truth, 1.0);
+    EXPECT_FALSE(pose_graph.IsValid(ImagePairToPairId(1, 2)));
+    pose_graph.AddRigEdges(reconstruction, image_ids);
+    EXPECT_FALSE(pose_graph.IsValid(ImagePairToPairId(1, 2)));
+    InitializeFromMaximumSpanningTree(
+        pose_graph, image_ids, reconstruction, /*refine_sensor_from_rig=*/true);
+
+    for (const image_t image_id : image_ids) {
+      ASSERT_TRUE(reconstruction.Image(image_id).HasPose());
+    }
+    ExpectEqualRotations(truth, reconstruction, 1e-8);
+    RunAndVerifyRotationAveraging(
+        truth, reconstruction, pose_graph, {}, {false}, 1e-2);
+  }
+}
+
+TEST(RotationAveraging, InitializeFromMaximumSpanningTreeWithCovariance) {
+  SyntheticDatasetOptions options;
+  options.num_rigs = 1;
+  options.num_cameras_per_rig = 1;
+  options.num_frames_per_rig = 3;
+  options.num_points3D = 0;
+  Reconstruction truth;
+  SynthesizeDataset(options, &truth);
+  FlatHashSet<image_t> image_ids;
+  for (const auto& [image_id, _] : truth.Images()) {
+    image_ids.insert(image_id);
+  }
+  const auto relative_pose = [&](image_t image_id1, image_t image_id2) {
+    return truth.Image(image_id2).CamFromWorld() *
+           Inverse(truth.Image(image_id1).CamFromWorld());
+  };
+
+  // The wrong (1, 3) edge has the most matches but the least certain rotation.
+  PoseGraph pose_graph;
+  const auto add_edge = [&](image_t image_id1,
+                            image_t image_id2,
+                            const Rigid3d& cam2_from_cam1,
+                            int num_matches,
+                            double sigma) {
+    PoseGraph::Edge& edge = pose_graph.AddEdge(
+        image_id1, image_id2, PoseGraph::Edge(cam2_from_cam1));
+    edge.num_matches = num_matches;
+    edge.cam2_from_cam1_rotation_cov =
+        static_cast<float>(sigma * sigma) * Eigen::Matrix3f::Identity();
+  };
+  add_edge(1, 2, relative_pose(1, 2), /*num_matches=*/10, /*sigma=*/1e-3);
+  add_edge(2, 3, relative_pose(2, 3), /*num_matches=*/10, /*sigma=*/1e-3);
+  add_edge(1, 3, Rigid3d(), /*num_matches=*/1000, /*sigma=*/1.0);
+  ASSERT_GT(relative_pose(1, 3).rotation().angularDistance(
+                Eigen::Quaterniond::Identity()),
+            DegToRad(1.0));
+
+  // Without use_rotation_covariance, the covariances are ignored.
+  Reconstruction reconstruction = truth;
+  InitializeFromMaximumSpanningTree(
+      pose_graph, image_ids, reconstruction, /*refine_sensor_from_rig=*/true);
+  EXPECT_LT((reconstruction.Image(3).CamFromWorld() *
+             Inverse(reconstruction.Image(1).CamFromWorld()))
+                .rotation()
+                .angularDistance(Eigen::Quaterniond::Identity()),
+            1e-8);
+
+  reconstruction = truth;
+  InitializeFromMaximumSpanningTree(pose_graph,
+                                    image_ids,
+                                    reconstruction,
+                                    /*refine_sensor_from_rig=*/true,
+                                    /*use_rotation_covariance=*/true);
+  ExpectEqualRotations(truth, reconstruction, 1e-8);
+
+  // Every measured edge then requires a covariance.
+  pose_graph.UpdateEdge(1, 3, PoseGraph::Edge(Rigid3d()));
+  EXPECT_THAT(
+      [&]() {
+        InitializeFromMaximumSpanningTree(pose_graph,
+                                          image_ids,
+                                          reconstruction,
+                                          /*refine_sensor_from_rig=*/true,
+                                          /*use_rotation_covariance=*/true);
+      },
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("Missing rotation covariance")));
+}
+
+TEST(RotationAveraging, WithoutNoise) {
   SyntheticDatasetOptions synthetic_dataset_options;
   synthetic_dataset_options.num_rigs = 1;
   synthetic_dataset_options.num_cameras_per_rig = 1;
@@ -157,9 +296,114 @@ TEST(RotationAveraging, WithoutNoise) {
                                 /*max_rotation_error_deg=*/1e-2);
 }
 
-TEST(RotationAveraging, WithoutNoiseWithNonTrivialKnownRig) {
-  SetPRNGSeed(1);
+TEST(RotationAveraging, WeightedNoiseFreeMatchesInvariant) {
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 1;
+  synthetic_dataset_options.num_cameras_per_rig = 1;
+  synthetic_dataset_options.num_frames_per_rig = 5;
+  synthetic_dataset_options.num_points3D = 50;
+  synthetic_dataset_options.sensor_from_rig_rotation_stddev = 20.;
+  synthetic_dataset_options.prior_gravity = true;
+  synthetic_dataset_options.two_view_geometry_has_relative_pose = true;
+  auto data = CreateTestData(synthetic_dataset_options);
 
+  // Assign varying positive match counts so the edge weighting is non-trivial.
+  int counter = 1;
+  for (auto& [pair_id, edge] : data.pose_graph.Edges()) {
+    edge.num_matches = 10 * (counter++ % 7) + 1;
+  }
+
+  for (const bool use_gravity : {true, false}) {
+    // Unweighted baseline.
+    Reconstruction recon_unweighted = data.reconstruction;
+    PoseGraph pose_graph_unweighted = data.pose_graph;
+    RotationEstimatorOptions options_unweighted =
+        CreateRATestOptions(use_gravity);
+    options_unweighted.reweighting = RotationAveragingReweighting::UNIFORM;
+    RunRotationAveraging(options_unweighted,
+                         pose_graph_unweighted,
+                         recon_unweighted,
+                         data.pose_priors);
+
+    // Weighted.
+    Reconstruction recon_weighted = data.reconstruction;
+    PoseGraph pose_graph_weighted = data.pose_graph;
+    RotationEstimatorOptions options_weighted =
+        CreateRATestOptions(use_gravity);
+    options_weighted.reweighting =
+        RotationAveragingReweighting::INLIER_MATCH_COUNT;
+    RunRotationAveraging(options_weighted,
+                         pose_graph_weighted,
+                         recon_weighted,
+                         data.pose_priors);
+
+    // The weighted solution recovers the ground truth and, for a noise-free
+    // system, is identical to the unweighted solution.
+    ExpectEqualRotations(data.gt_reconstruction,
+                         recon_weighted,
+                         /*max_rotation_error_deg=*/1e-2);
+    ExpectEqualRotations(
+        recon_unweighted, recon_weighted, /*max_rotation_error_deg=*/1e-2);
+  }
+}
+
+TEST(RotationAveraging, WeightedReducesErrorWithNoisyLowMatchEdges) {
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 1;
+  synthetic_dataset_options.num_cameras_per_rig = 1;
+  synthetic_dataset_options.num_frames_per_rig = 15;
+  synthetic_dataset_options.num_points3D = 150;
+  synthetic_dataset_options.prior_gravity = false;
+  synthetic_dataset_options.two_view_geometry_has_relative_pose = true;
+  auto data = CreateTestData(synthetic_dataset_options);
+
+  // Inject controlled rotation noise into each relative pose and halve the
+  // match count of the noisy edges. A uniform baseline match count ensures the
+  // only weight difference between runs is the halving of the noisy edges.
+  constexpr double kNoiseThresholdDeg = 5.0;
+  constexpr int kBaselineMatches = 100;
+  for (auto& [pair_id, edge] : data.pose_graph.Edges()) {
+    // Range kept just above the 5 deg threshold: noisy edges (5-8 deg) still
+    // carry meaningful IRLS weight (sigma = 5 deg), so the 2x down-weighting
+    // has real leverage; sub-5 deg edges anchor the solution.
+    const double noise_deg = RandomUniformReal(0.0, 8.0);
+    // Seeded isotropic axis (RandomEigenVectord<3>() is NOT seeded by
+    // SetPRNGSeed).
+    Eigen::Vector3d axis(RandomGaussian(0.0, 1.0),
+                         RandomGaussian(0.0, 1.0),
+                         RandomGaussian(0.0, 1.0));
+    axis.normalize();
+    const Eigen::Quaterniond perturb(
+        Eigen::AngleAxisd(DegToRad(noise_deg), axis));
+    edge.cam2_from_cam1.rotation() =
+        perturb * Eigen::Quaterniond(edge.cam2_from_cam1.rotation());
+    edge.num_matches = kBaselineMatches;
+    if (noise_deg > kNoiseThresholdDeg) {
+      edge.num_matches /= 2;  // Down-weight noisy edges.
+    }
+  }
+
+  const auto run = [&](RotationAveragingReweighting reweighting) {
+    Reconstruction reconstruction = data.reconstruction;
+    PoseGraph pose_graph = data.pose_graph;
+    RotationEstimatorOptions options =
+        CreateRATestOptions(/*use_gravity=*/false);
+    options.reweighting = reweighting;
+    options.random_seed = 0;             // Deterministic solve.
+    options.max_rotation_error_deg = 0;  // Disable post-solve edge filtering so
+                                         // only the solver reweighting differs.
+    RunRotationAveraging(options, pose_graph, reconstruction, data.pose_priors);
+    return MeanRelativeRotationErrorDeg(data.gt_reconstruction, reconstruction);
+  };
+
+  const double error_unweighted = run(RotationAveragingReweighting::UNIFORM);
+  const double error_weighted =
+      run(RotationAveragingReweighting::INLIER_MATCH_COUNT);
+
+  EXPECT_LT(error_weighted, error_unweighted);
+}
+
+TEST(RotationAveraging, WithoutNoiseWithNonTrivialKnownRig) {
   SyntheticDatasetOptions synthetic_dataset_options;
   synthetic_dataset_options.num_rigs = 1;
   synthetic_dataset_options.num_cameras_per_rig = 2;
@@ -179,8 +423,6 @@ TEST(RotationAveraging, WithoutNoiseWithNonTrivialKnownRig) {
 }
 
 TEST(RotationAveraging, WithoutNoiseWithNonTrivialUnknownRig) {
-  SetPRNGSeed(1);
-
   SyntheticDatasetOptions synthetic_dataset_options;
   synthetic_dataset_options.num_rigs = 1;
   synthetic_dataset_options.num_cameras_per_rig = 2;
@@ -203,8 +445,6 @@ TEST(RotationAveraging, WithoutNoiseWithNonTrivialUnknownRig) {
 }
 
 TEST(RotationAveraging, WithNoiseAndOutliers) {
-  SetPRNGSeed(1);
-
   SyntheticDatasetOptions synthetic_dataset_options;
   synthetic_dataset_options.num_rigs = 2;
   synthetic_dataset_options.num_cameras_per_rig = 1;
@@ -227,9 +467,53 @@ TEST(RotationAveraging, WithNoiseAndOutliers) {
                                 /*max_rotation_error_deg=*/3);
 }
 
-TEST(RotationAveraging, WithNoiseAndOutliersWithNonTrivialKnownRigs) {
-  SetPRNGSeed(1);
+TEST(RotationAveraging, CovarianceReweighting) {
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 2;
+  synthetic_dataset_options.num_cameras_per_rig = 1;
+  synthetic_dataset_options.num_frames_per_rig = 7;
+  synthetic_dataset_options.num_points3D = 100;
+  synthetic_dataset_options.inlier_match_ratio = 0.6;
+  synthetic_dataset_options.prior_gravity = false;
+  synthetic_dataset_options.two_view_geometry_has_relative_pose = true;
+  SyntheticNoiseOptions synthetic_noise_options;
+  synthetic_noise_options.point2D_stddev = 1;
+  auto data =
+      CreateTestData(synthetic_dataset_options, &synthetic_noise_options);
 
+  RotationEstimatorOptions options = CreateRATestOptions();
+  options.backend = RotationAveragingBackend::CERES;
+  options.reweighting = RotationAveragingReweighting::COVARIANCE;
+
+  DatabaseCache database_cache;
+  database_cache.Load(*data.database, DatabaseCache::Options());
+  EstimatePoseGraphRotationCovariances(database_cache, data.pose_graph);
+  for (const auto& [pair_id, edge] : data.pose_graph.ValidEdges()) {
+    ASSERT_TRUE(edge.cam2_from_cam1_rotation_cov.has_value());
+  }
+
+  Reconstruction reconstruction = data.reconstruction;
+  PoseGraph pose_graph = data.pose_graph;
+  ASSERT_TRUE(RunRotationAveraging(
+      options, pose_graph, reconstruction, data.pose_priors));
+  ExpectEqualRotations(data.gt_reconstruction,
+                       reconstruction,
+                       /*max_rotation_error_deg=*/3);
+
+  // The L1-IRLS backend does not support covariance reweighting.
+  options.backend = RotationAveragingBackend::L1_IRLS;
+  reconstruction = data.reconstruction;
+  pose_graph = data.pose_graph;
+  EXPECT_THAT(
+      [&]() {
+        RunRotationAveraging(
+            options, pose_graph, reconstruction, data.pose_priors);
+      },
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("L1_IRLS")));
+}
+
+TEST(RotationAveraging, WithNoiseAndOutliersWithNonTrivialKnownRigs) {
   SyntheticDatasetOptions synthetic_dataset_options;
   synthetic_dataset_options.num_rigs = 2;
   synthetic_dataset_options.num_cameras_per_rig = 2;
@@ -253,8 +537,6 @@ TEST(RotationAveraging, WithNoiseAndOutliersWithNonTrivialKnownRigs) {
 }
 
 TEST(RotationAveraging, DeterministicRandomSeed) {
-  SetPRNGSeed(1);
-
   SyntheticDatasetOptions synthetic_dataset_options;
   synthetic_dataset_options.num_rigs = 1;
   synthetic_dataset_options.num_cameras_per_rig = 1;
@@ -291,8 +573,6 @@ TEST(RotationAveraging, DeterministicRandomSeed) {
 }
 
 TEST(RotationAveraging, RidgeRegularizationDoesNotBiasSolution) {
-  SetPRNGSeed(1);
-
   // Use a noisy multi-rig setup to make the solution non-trivial and the
   // regularization's effect non-degenerate.
   SyntheticDatasetOptions synthetic_dataset_options;
@@ -315,7 +595,7 @@ TEST(RotationAveraging, RidgeRegularizationDoesNotBiasSolution) {
   // Run once with no regularization.
   Reconstruction reconstruction_no_ridge = data.reconstruction;
   PoseGraph pose_graph_no_ridge = data.pose_graph;
-  options.ridge_regularization = 0;
+  options.l1_irls->ridge_regularization = 0;
   ASSERT_TRUE(RunRotationAveraging(
       options, pose_graph_no_ridge, reconstruction_no_ridge, data.pose_priors));
 
@@ -323,7 +603,7 @@ TEST(RotationAveraging, RidgeRegularizationDoesNotBiasSolution) {
   // option must flow through L1 and IRLS without biasing the solution.
   Reconstruction reconstruction_ridge = data.reconstruction;
   PoseGraph pose_graph_ridge = data.pose_graph;
-  options.ridge_regularization = 1e-9;
+  options.l1_irls->ridge_regularization = 1e-9;
   ASSERT_TRUE(RunRotationAveraging(
       options, pose_graph_ridge, reconstruction_ridge, data.pose_priors));
 
@@ -335,8 +615,6 @@ TEST(RotationAveraging, RidgeRegularizationDoesNotBiasSolution) {
 }
 
 TEST(RotationAveraging, EmptyPoseGraph) {
-  SetPRNGSeed(1);
-
   SyntheticDatasetOptions synthetic_dataset_options;
   synthetic_dataset_options.num_rigs = 1;
   synthetic_dataset_options.num_cameras_per_rig = 1;
@@ -356,8 +634,6 @@ TEST(RotationAveraging, EmptyPoseGraph) {
 }
 
 TEST(RotationAveraging, MultiImageRigFrameDeregisterDoesNotCrashOnSecondVisit) {
-  SetPRNGSeed(1);
-
   SyntheticDatasetOptions synthetic_dataset_options;
   synthetic_dataset_options.num_rigs = 1;
   synthetic_dataset_options.num_cameras_per_rig = 2;
@@ -375,7 +651,7 @@ TEST(RotationAveraging, MultiImageRigFrameDeregisterDoesNotCrashOnSecondVisit) {
   const frame_t isolated_frame_id = frame_ids.back();
 
   // 1. Collect every image_id that belongs to the isolated frame.
-  std::unordered_set<image_t> isolated_image_ids;
+  FlatHashSet<image_t> isolated_image_ids;
   for (const auto& data_id :
        data.reconstruction.Frame(isolated_frame_id).ImageIds()) {
     isolated_image_ids.insert(data_id.id);
@@ -422,8 +698,6 @@ TEST(RotationAveraging, MultiImageRigFrameDeregisterDoesNotCrashOnSecondVisit) {
 }
 
 TEST(RotationAveraging, GravityWithUnknownRigSensorsReturnsFalse) {
-  SetPRNGSeed(1);
-
   SyntheticDatasetOptions synthetic_dataset_options;
   synthetic_dataset_options.num_rigs = 1;
   synthetic_dataset_options.num_cameras_per_rig = 2;
@@ -444,7 +718,7 @@ TEST(RotationAveraging, GravityWithUnknownRigSensorsReturnsFalse) {
   // AllSensorsFromRigKnown check, we use RotationEstimator directly.
   RotationEstimatorOptions options = CreateRATestOptions(/*use_gravity=*/true);
 
-  std::unordered_set<image_t> active_image_ids;
+  FlatHashSet<image_t> active_image_ids;
   for (const auto& [image_id, image] : data.reconstruction.Images()) {
     active_image_ids.insert(image_id);
   }
@@ -460,8 +734,6 @@ TEST(RotationAveraging, GravityWithUnknownRigSensorsReturnsFalse) {
 // multi-camera rig to exercise cam_from_rig estimation and rig_from_world
 // averaging.
 TEST(RotationAveraging, InitializeSensorFromRigUsingCamsFromWorld) {
-  SetPRNGSeed(1);
-
   SyntheticDatasetOptions synthetic_dataset_options;
   synthetic_dataset_options.num_rigs = 1;
   synthetic_dataset_options.num_cameras_per_rig = 2;
@@ -472,7 +744,7 @@ TEST(RotationAveraging, InitializeSensorFromRigUsingCamsFromWorld) {
   auto data = CreateTestData(synthetic_dataset_options);
 
   // Build cams_from_world from the ground truth.
-  std::unordered_map<image_t, Rigid3d> cams_from_world;
+  NodeHashMap<image_t, Rigid3d> cams_from_world;
   for (const auto& [image_id, image] : data.gt_reconstruction.Images()) {
     if (image.HasPose()) {
       cams_from_world[image_id] = image.CamFromWorld();
@@ -499,8 +771,6 @@ TEST(RotationAveraging, InitializeSensorFromRigUsingCamsFromWorld) {
 // translation), InitializeRigRotationsFromImages must preserve it rather than
 // resetting the translation to NaN.
 TEST(RotationAveraging, InitializeSensorFromRigPreservesCalibratedRig) {
-  SetPRNGSeed(1);
-
   SyntheticDatasetOptions synthetic_dataset_options;
   synthetic_dataset_options.num_rigs = 1;
   synthetic_dataset_options.num_cameras_per_rig = 2;
@@ -510,7 +780,7 @@ TEST(RotationAveraging, InitializeSensorFromRigPreservesCalibratedRig) {
   synthetic_dataset_options.two_view_geometry_has_relative_pose = true;
   auto data = CreateTestData(synthetic_dataset_options);
 
-  std::unordered_map<image_t, Rigid3d> cams_from_world;
+  NodeHashMap<image_t, Rigid3d> cams_from_world;
   for (const auto& [image_id, image] : data.gt_reconstruction.Images()) {
     if (image.HasPose()) {
       cams_from_world[image_id] = image.CamFromWorld();
@@ -542,8 +812,6 @@ TEST(RotationAveraging, InitializeSensorFromRigPreservesCalibratedRig) {
 }
 
 TEST(RotationAveraging, RefineSensorFromRigFalsePreservesRig) {
-  SetPRNGSeed(1);
-
   // A non-trivial multi-camera rig so both rotation AND translation are
   // non-zero
   SyntheticDatasetOptions synthetic_dataset_options;
@@ -582,6 +850,83 @@ TEST(RotationAveraging, RefineSensorFromRigFalsePreservesRig) {
       const auto& sensor_from_rig_before = snapshot.at({rig_id, sensor_id});
       EXPECT_EQ(*sensor_from_rig_after, sensor_from_rig_before)
           << "rig_id=" << rig_id << ", sensor_id=" << sensor_id.id;
+    }
+  }
+}
+
+TEST(MaybeEstimatePoseGraphRotationCovariances, Nominal) {
+  auto database = Database::Open(kInMemorySqliteDatabasePath);
+  Reconstruction gt_reconstruction;
+  SyntheticDatasetOptions synthetic_dataset_options;
+  synthetic_dataset_options.num_rigs = 1;
+  synthetic_dataset_options.num_cameras_per_rig = 1;
+  synthetic_dataset_options.num_frames_per_rig = 3;
+  synthetic_dataset_options.num_points3D = 50;
+  synthetic_dataset_options.two_view_geometry_has_relative_pose = true;
+  // Only the image pairs (1, 2) and (2, 3) have matches.
+  synthetic_dataset_options.match_config =
+      SyntheticDatasetOptions::MatchConfig::CHAINED;
+  SynthesizeDataset(
+      synthetic_dataset_options, &gt_reconstruction, database.get());
+  PosePrior pose_prior;
+  pose_prior.corr_data_id = gt_reconstruction.Image(1).DataId();
+  pose_prior.gravity = Eigen::Vector3d::UnitY();
+  database->WritePosePrior(pose_prior);
+  const auto database_cache =
+      DatabaseCache::Create(*database, DatabaseCache::Options());
+
+  PoseGraph pose_graph;
+  pose_graph.Load(*database_cache->CorrespondenceGraph());
+  ASSERT_EQ(pose_graph.NumEdges(), 2);
+  // The covariance of an edge without correspondences cannot be estimated.
+  pose_graph.AddEdge(1, 3, PoseGraph::Edge());
+  const image_pair_t unmatched_pair_id = ImagePairToPairId(1, 3);
+
+  // No-op without COVARIANCE reweighting.
+  RotationEstimatorOptions options;
+  options.backend = RotationAveragingBackend::CERES;
+  options.reweighting = RotationAveragingReweighting::UNIFORM;
+  PoseGraph skipped_pose_graph = pose_graph;
+  MaybeEstimatePoseGraphRotationCovariances(
+      options, *database_cache, skipped_pose_graph);
+  for (const auto& [pair_id, edge] : skipped_pose_graph.Edges()) {
+    EXPECT_TRUE(edge.valid);
+    EXPECT_FALSE(edge.cam2_from_cam1_rotation_cov.has_value());
+  }
+
+  // Unsupported backend throws instead of silently skipping.
+  options.reweighting = RotationAveragingReweighting::COVARIANCE;
+  options.backend = RotationAveragingBackend::L1_IRLS;
+  EXPECT_THAT(
+      [&]() {
+        MaybeEstimatePoseGraphRotationCovariances(
+            options, *database_cache, skipped_pose_graph);
+      },
+      testing::ThrowsMessage<std::invalid_argument>(
+          testing::HasSubstr("L1_IRLS")));
+
+  // Falling back to L1_IRLS for gravity priors warns and skips estimation.
+  options.backend = RotationAveragingBackend::CERES;
+  options.use_gravity = true;
+  MaybeEstimatePoseGraphRotationCovariances(
+      options, *database_cache, skipped_pose_graph);
+  for (const auto& [pair_id, edge] : skipped_pose_graph.Edges()) {
+    EXPECT_TRUE(edge.valid);
+    EXPECT_FALSE(edge.cam2_from_cam1_rotation_cov.has_value());
+  }
+  options.use_gravity = false;
+
+  // Edges without covariance are invalidated.
+  options.reweighting = RotationAveragingReweighting::COVARIANCE;
+  MaybeEstimatePoseGraphRotationCovariances(
+      options, *database_cache, pose_graph);
+  for (const auto& [pair_id, edge] : pose_graph.Edges()) {
+    if (pair_id == unmatched_pair_id) {
+      EXPECT_FALSE(edge.valid);
+      EXPECT_FALSE(edge.cam2_from_cam1_rotation_cov.has_value());
+    } else {
+      EXPECT_TRUE(edge.valid);
+      EXPECT_TRUE(edge.cam2_from_cam1_rotation_cov.has_value());
     }
   }
 }

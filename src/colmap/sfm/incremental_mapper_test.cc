@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/sfm/incremental_mapper.h"
 
@@ -33,6 +6,7 @@
 #include "colmap/scene/database_sqlite.h"
 #include "colmap/scene/reconstruction_matchers.h"
 #include "colmap/scene/synthetic.h"
+#include "colmap/util/hash_containers.h"
 
 #include <algorithm>
 
@@ -178,6 +152,14 @@ class IncrementalMapperLargeDatasetTest : public IncrementalMapperTest {
  protected:
   void SetUp() override {
     synthetic_options_.num_frames_per_rig = 12;
+    IncrementalMapperTest::SetUp();
+  }
+};
+
+class IncrementalMapperPosePriorTest : public IncrementalMapperTest {
+ protected:
+  void SetUp() override {
+    synthetic_options_.prior_position = true;
     IncrementalMapperTest::SetUp();
   }
 };
@@ -333,6 +315,36 @@ TEST_F(IncrementalMapperTest, FullPipeline) {
   EXPECT_GE(max_track_length, reconstruction_->NumRegImages());
 }
 
+TEST_F(IncrementalMapperPosePriorTest, AdjustGlobalBundleUsesPosePriors) {
+  // Start in a frame far from the priors so that the alignment is detectable.
+  const Sim3d shifted_from_gt(
+      2.5,
+      Eigen::Quaterniond(Eigen::AngleAxisd(0.4, Eigen::Vector3d::UnitZ())),
+      Eigen::Vector3d(10.0, -5.0, 2.0));
+  for (const bool use_position : {false, true}) {
+    BeginWithSynthesizedReconstruction();
+    reconstruction_->Transform(shifted_from_gt);
+
+    BundleAdjustmentOptions ba_options;
+    ba_options.print_summary = false;
+    ba_options.pose_prior.use_position = use_position;
+    ba_options.pose_prior.position_alignment_ransac.random_seed = 0;
+    ASSERT_TRUE(mapper_->AdjustGlobalBundle(options_, ba_options));
+
+    Reconstruction expected = gt_reconstruction_;
+    if (!use_position) {
+      expected.Transform(shifted_from_gt);
+    }
+    EXPECT_THAT(expected,
+                ReconstructionNear(*reconstruction_,
+                                   /*max_rotation_error_deg=*/1e-2,
+                                   /*max_proj_center_error=*/1e-3,
+                                   /*max_scale_error=*/std::nullopt,
+                                   /*num_obs_tolerance=*/0.0,
+                                   /*align=*/false));
+  }
+}
+
 TEST_F(IncrementalMapperTest, FindLocalBundle) {
   FindAndRegisterInitialPair();
   TriangulateInitialPair();
@@ -345,8 +357,8 @@ TEST_F(IncrementalMapperTest, FindLocalBundle) {
   EXPECT_LE(local_bundle.size(), reconstruction_->NumRegImages());
   // All images in the local bundle should be registered
   const auto reg_image_ids = reconstruction_->RegImageIds();
-  const std::unordered_set<image_t> reg_image_id_set(reg_image_ids.begin(),
-                                                     reg_image_ids.end());
+  const FlatHashSet<image_t> reg_image_id_set(reg_image_ids.begin(),
+                                              reg_image_ids.end());
   for (const auto image_id : local_bundle) {
     EXPECT_GT(reg_image_id_set.count(image_id), 0);
   }
@@ -482,7 +494,7 @@ TEST_F(IncrementalMapperLargeDatasetTest,
             num_reg_images_before - num_images_in_frame);
   EXPECT_EQ(mapper_->FilteredFrames().count(target_frame_id), 1);
 
-  std::unordered_set<image_t> filtered_image_ids;
+  FlatHashSet<image_t> filtered_image_ids;
   for (const data_t& data_id : target_frame.ImageIds()) {
     filtered_image_ids.insert(data_id.id);
   }
@@ -554,7 +566,7 @@ TEST_F(IncrementalMapperLargeDatasetTest, FilterFramesRegStatsConsistency) {
   // Record per-rig and per-camera counts before filtering.
   const size_t rig_count_before =
       mapper_->NumRegFramesPerRig().at(target_rig_id);
-  std::unordered_map<camera_t, size_t> camera_counts_before;
+  NodeHashMap<camera_t, size_t> camera_counts_before;
   for (const data_t& data_id : target_frame.ImageIds()) {
     const camera_t camera_id = reconstruction_->Image(data_id.id).CameraId();
     camera_counts_before[camera_id] =

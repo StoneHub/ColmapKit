@@ -1,37 +1,10 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/scene/reconstruction_clustering.h"
 
-#include "colmap/math/connected_components.h"
 #include "colmap/math/math.h"
 #include "colmap/math/union_find.h"
+#include "colmap/util/hash_containers.h"
 #include "colmap/util/logging.h"
 
 namespace colmap {
@@ -45,10 +18,10 @@ using frame_pair_t = image_pair_t;
 // Algorithm:
 //   Merge nodes connected by strong edges (weight > threshold).
 //
-std::unordered_map<frame_t, int> EstablishStrongClusters(
+NodeHashMap<frame_t, int> EstablishStrongClusters(
     const ReconstructionClusteringOptions& options,
-    const std::unordered_set<frame_t>& nodes,
-    const std::unordered_map<frame_pair_t, int>& edge_weights,
+    const FlatHashSet<frame_t>& nodes,
+    const NodeHashMap<frame_pair_t, int>& edge_weights,
     double edge_weight_threshold) {
   UnionFind<frame_t> uf;
   uf.Reserve(nodes.size());
@@ -65,7 +38,7 @@ std::unordered_map<frame_t, int> EstablishStrongClusters(
 
   // Assign sequential cluster IDs (largest cluster gets ID 0).
   uf.Compress();
-  std::unordered_map<frame_t, std::vector<frame_t>> root_to_nodes;
+  NodeHashMap<frame_t, std::vector<frame_t>> root_to_nodes;
   for (const auto& [node, root] : uf.Parents()) {
     root_to_nodes[root].push_back(node);
   }
@@ -82,7 +55,7 @@ std::unordered_map<frame_t, int> EstablishStrongClusters(
             [](const auto& a, const auto& b) { return a.size() > b.size(); });
 
   // Assign cluster IDs based on sorted order.
-  std::unordered_map<frame_t, int> cluster_ids;
+  NodeHashMap<frame_t, int> cluster_ids;
   int num_valid_clusters = 0;
   for (size_t cluster_id = 0; cluster_id < sorted_clusters.size();
        ++cluster_id) {
@@ -113,7 +86,7 @@ std::unordered_map<frame_t, int> EstablishStrongClusters(
 
 }  // namespace
 
-std::unordered_map<frame_t, int> ClusterReconstructionFrames(
+NodeHashMap<frame_t, int> ClusterReconstructionFrames(
     const ReconstructionClusteringOptions& options,
     Reconstruction& reconstruction) {
   options.Check();
@@ -121,36 +94,41 @@ std::unordered_map<frame_t, int> ClusterReconstructionFrames(
   // Step 1: Compute covisibility counts between all frame pairs.
   // For each 3D point, increment the count for every pair of frames that sees
   // it.
-  std::unordered_map<frame_pair_t, int> frame_covisibility_count;
-  std::unordered_set<frame_t> nodes;
+  NodeHashMap<frame_pair_t, int> frame_covisibility_count;
+  FlatHashSet<frame_t> nodes;
   // Insert all registered frames to the nodes set.
   for (const frame_t frame_id : reconstruction.RegFrameIds()) {
     nodes.insert(frame_id);
   }
 
+  std::vector<frame_t> point_frame_ids;
   for (const auto& [point3D_id, point3D] : reconstruction.Points3D()) {
     if (point3D.track.Length() <= 2) continue;
 
-    for (size_t i = 0; i < point3D.track.Length(); i++) {
-      const image_t image_id1 = point3D.track.Element(i).image_id;
-      const frame_t frame_id1 = reconstruction.Image(image_id1).FrameId();
+    point_frame_ids.clear();
+    point_frame_ids.reserve(point3D.track.Length());
+    for (const auto& track_el : point3D.track.Elements()) {
+      point_frame_ids.push_back(
+          reconstruction.Image(track_el.image_id).FrameId());
+    }
+    std::sort(point_frame_ids.begin(), point_frame_ids.end());
+    point_frame_ids.erase(
+        std::unique(point_frame_ids.begin(), point_frame_ids.end()),
+        point_frame_ids.end());
 
-      nodes.insert(frame_id1);
-      // TODO: This may over-count frame pairs when multiple images from the
-      // same frame appear in a track (e.g., rig cameras). Figure out if
-      // intended.
-      for (size_t j = i + 1; j < point3D.track.Length(); j++) {
-        const image_t image_id2 = point3D.track.Element(j).image_id;
-        const frame_t frame_id2 = reconstruction.Image(image_id2).FrameId();
-        if (frame_id1 == frame_id2) continue;
-        const frame_pair_t pair_id = ImagePairToPairId(frame_id1, frame_id2);
+    // Count each frame pair at most once per 3D point. A track may contain
+    // multiple images from the same frame when the reconstruction uses a rig.
+    for (size_t i = 0; i < point_frame_ids.size(); ++i) {
+      for (size_t j = i + 1; j < point_frame_ids.size(); ++j) {
+        const frame_pair_t pair_id =
+            ImagePairToPairId(point_frame_ids[i], point_frame_ids[j]);
         frame_covisibility_count[pair_id]++;
       }
     }
   }
 
   // Filter edges to keep only reliable connections.
-  std::unordered_map<frame_pair_t, int> edge_weights;
+  NodeHashMap<frame_pair_t, int> edge_weights;
   for (const auto& [pair_id, count] : frame_covisibility_count) {
     if (count < options.min_covisibility_count) continue;
     edge_weights[pair_id] = count;

@@ -1,31 +1,4 @@
-// Copyright (c), ETH Zurich and UNC Chapel Hill.
-// All rights reserved.
-//
-// Redistribution and use in source and binary forms, with or without
-// modification, are permitted provided that the following conditions are met:
-//
-//     * Redistributions of source code must retain the above copyright
-//       notice, this list of conditions and the following disclaimer.
-//
-//     * Redistributions in binary form must reproduce the above copyright
-//       notice, this list of conditions and the following disclaimer in the
-//       documentation and/or other materials provided with the distribution.
-//
-//     * Neither the name of ETH Zurich and UNC Chapel Hill nor the names of
-//       its contributors may be used to endorse or promote products derived
-//       from this software without specific prior written permission.
-//
-// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE
-// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-// POSSIBILITY OF SUCH DAMAGE.
+// SPDX-License-Identifier: BSD-3-Clause
 
 #pragma once
 
@@ -34,6 +7,7 @@
 #include "colmap/scene/track.h"
 #include "colmap/scene/visibility_pyramid.h"
 #include "colmap/util/enum_utils.h"
+#include "colmap/util/hash_containers.h"
 #include "colmap/util/types.h"
 
 namespace colmap {
@@ -65,14 +39,12 @@ class ObservationManager {
   inline const class Reconstruction& Reconstruction() const;
   inline class Reconstruction& Reconstruction();
 
-  inline const std::unordered_map<image_pair_t, ImagePairStat>& ImagePairs()
-      const;
+  inline const FlatHashMap<image_pair_t, ImagePairStat>& ImagePairs() const;
 
   // Add image stats for streaming/online SfM, so that the image can be
   // registered and triangulated without rebuilding the ObservationManager.
   // The image must already be added to the Reconstruction and
-  // CorrespondenceGraph. Note: O(N) per call in the number of existing
-  // images for image pair stats update.
+  // CorrespondenceGraph. Updates statistics along its graph edges.
   void AddImage(image_t image_id);
 
   // Add new 3D object, and return its unique ID.
@@ -104,10 +76,10 @@ class ObservationManager {
   // @return                    The number of filtered observations.
   size_t FilterPoints3D(double max_reproj_error,
                         double min_tri_angle,
-                        const std::unordered_set<point3D_t>& point3D_ids);
+                        const FlatHashSet<point3D_t>& point3D_ids);
   size_t FilterPoints3DInImages(double max_reproj_error,
                                 double min_tri_angle,
-                                const std::unordered_set<image_t>& image_ids);
+                                const FlatHashSet<image_t>& image_ids);
   size_t FilterAllPoints3D(double max_reproj_error, double min_tri_angle);
 
   // Filter points with track length below threshold.
@@ -122,8 +94,18 @@ class ObservationManager {
   // @return    The number of filtered observations.
   size_t FilterObservationsWithNegativeDepth();
 
+  // Find 3D points with insufficient triangulation angle.
+  //
+  // @param min_tri_angle    The minimum triangulation angle in degrees.
+  // @param point3D_ids      The points to be checked.
+  //
+  // @return                 The point identifiers with insufficient
+  //                         triangulation angle.
+  std::vector<point3D_t> FindPoints3DWithSmallTriangulationAngle(
+      double min_tri_angle, const FlatHashSet<point3D_t>& point3D_ids) const;
+
   size_t FilterPoints3DWithSmallTriangulationAngle(
-      double min_tri_angle, const std::unordered_set<point3D_t>& point3D_ids);
+      double min_tri_angle, const FlatHashSet<point3D_t>& point3D_ids);
 
   // Filter observations with large reprojection error.
   //
@@ -136,7 +118,7 @@ class ObservationManager {
   // @return                The number of filtered observations.
   size_t FilterPoints3DWithLargeReprojectionError(
       double max_error,
-      const std::unordered_set<point3D_t>& point3D_ids,
+      const FlatHashSet<point3D_t>& point3D_ids,
       ReprojectionErrorType error_type = ReprojectionErrorType::PIXEL);
 
   // Find frames that should be filtered due to having no observations or
@@ -191,6 +173,12 @@ class ObservationManager {
   friend std::ostream& operator<<(std::ostream& stream,
                                   const ObservationManager& obs_manager);
 
+  // Check if a single 3D point has a sufficient triangulation angle.
+  bool HasPoint3DSufficientTriangulationAngle(
+      point3D_t point3D_id,
+      double min_tri_angle_rad,
+      FlatHashMap<image_t, Eigen::Vector3d>& proj_centers) const;
+
   void SetObservationAsTriangulated(image_t image_id,
                                     point2D_t point2D_idx,
                                     bool is_continued_point3D);
@@ -226,8 +214,12 @@ class ObservationManager {
 
   class Reconstruction& reconstruction_;
   const std::shared_ptr<const CorrespondenceGraph> correspondence_graph_;
-  std::unordered_map<image_pair_t, ImagePairStat> image_pair_stats_;
-  std::unordered_map<image_t, ImageStat> image_stats_;
+  // These stat maps are fully populated at construction and only their values
+  // are mutated thereafter (no key insert/erase during mapping), so a flat map
+  // is safe and faster.
+  FlatHashMap<image_pair_t, ImagePairStat> image_pair_stats_;
+  FlatHashMap<image_t, ImageStat> image_stats_;
+  FlatHashSet<frame_t> reg_frame_ids_;
 };
 
 std::ostream& operator<<(std::ostream& stream,
@@ -241,7 +233,7 @@ class Reconstruction& ObservationManager::Reconstruction() {
   return reconstruction_;
 }
 
-const std::unordered_map<image_pair_t, ObservationManager::ImagePairStat>&
+const FlatHashMap<image_pair_t, ObservationManager::ImagePairStat>&
 ObservationManager::ImagePairs() const {
   return image_pair_stats_;
 }
