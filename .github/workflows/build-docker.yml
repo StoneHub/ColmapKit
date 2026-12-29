@@ -13,6 +13,10 @@ on:
     types: [ opened, synchronize, reopened ]
   release:
     types: [ published, edited ]
+  schedule:
+    # GitHub deletes caches that no run has used for 7 days, and a build without
+    # them takes hours. Run often enough to keep them.
+    - cron: "23 4 * * 1,4"
 
 env:
   IS_RELEASE: ${{ github.event_name == 'release' || startsWith(github.ref, 'refs/tags') }}

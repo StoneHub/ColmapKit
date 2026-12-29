@@ -13,6 +13,10 @@ on:
     types: [ opened, synchronize, reopened ]
   release:
     types: [ published, edited ]
+  schedule:
+    # GitHub deletes caches that no run has used for 7 days, and a build without
+    # them takes hours. Run often enough to keep them.
+    - cron: "23 4 * * 1,4"
 
 jobs:
   build:
@@ -82,6 +86,7 @@ jobs:
           ccache --zero-stats
 
       - name: Configure and build
+        id: build
         run: |
           cmake --version
           mkdir -p build
@@ -113,12 +118,14 @@ jobs:
           path: build/src/colmap/exe/COLMAP-mac.zip
 
       - name: Cleanup compiler cache
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         run: |
           set -x
           ccache --cleanup
           ccache --show-stats --verbose
 
       - name: Save compiler cache
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         uses: ./.github/actions/compiler-cache
         with:
           mode: save

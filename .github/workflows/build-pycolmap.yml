@@ -15,6 +15,10 @@ on:
     types: [ opened, synchronize, reopened, labeled ]
   release:
     types: [ published, edited ]
+  schedule:
+    # GitHub deletes caches that no run has used for 7 days, and a build without
+    # them takes hours. Run often enough to keep them.
+    - cron: "23 4 * * 1,4"
 
 jobs:
   # The Linux wheel always builds, as the docs job depends on it. The remaining
@@ -249,6 +253,7 @@ jobs:
 
 
       - name: Build wheels
+        id: build
         uses: pypa/cibuildwheel@v4.4.0
         with:
           package-dir: ./
@@ -297,6 +302,7 @@ jobs:
           path: wheelhouse/pycolmap*.whl
 
       - name: Save compiler cache
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         uses: ./.github/actions/compiler-cache
         with:
           mode: save
@@ -331,6 +337,9 @@ jobs:
           {os: ubuntu-24.04, cudaEnabled: true, cudaVersion: 12, onnxEnabled: false, ccacheMaxSize: 850M},
           {os: ubuntu-24.04, cudaEnabled: true, cudaVersion: 13, onnxEnabled: true, ccacheMaxSize: 850M},
         ]
+        # Pushes to main skip Windows and CUDA: the "full-ci" label and the
+        # schedule build them.
+        exclude: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && '[{"config":{"os":"windows-2025-vs2026"}},{"config":{"cudaEnabled":true}}]' || '[]') }}
     env: *build-env
     steps: *build-steps
 
@@ -377,6 +386,7 @@ jobs:
       # Detect whether docs-relevant files changed (gates the deploy/preview steps).
       - uses: dorny/paths-filter@v4
         id: filter
+        if: github.event_name != 'schedule'
         with:
           filters: |
             docs:
