@@ -164,6 +164,10 @@ find_package(Eigen3 ${COLMAP_FIND_TYPE})
 
 find_package(OpenImageIO ${COLMAP_FIND_TYPE})
 
+if(COLMAPKIT_ENABLED)
+    find_package(JPEG ${COLMAP_FIND_TYPE})
+endif()
+
 find_package(Metis ${COLMAP_FIND_TYPE})
 
 find_package(SQLite3 ${COLMAP_FIND_TYPE})
@@ -173,7 +177,7 @@ if(NOT TARGET SQLite3::SQLite3 AND TARGET SQLite::SQLite3)
 endif()
 
 # OpenGL and GLEW are only used by the GUI and the CUDA SIFT GPU backend.
-if((OPENGL_ENABLED AND GUI_ENABLED) OR CUDA_ENABLED)
+if(GUI_ENABLED OR CUDA_ENABLED)
     set(OpenGL_GL_PREFERENCE GLVND)
     find_package(OpenGL ${COLMAP_FIND_TYPE})
     find_package(Glew ${COLMAP_FIND_TYPE})

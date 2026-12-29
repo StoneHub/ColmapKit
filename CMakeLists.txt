@@ -44,6 +44,8 @@ option(FETCH_BOOST "Whether to fall back to building a pinned Boost using FetchC
 option(BUILD_SHARED_LIBS "Whether to build shared libraries (faster linktime, slower runtime)" OFF)
 option(ALL_SOURCE_TARGET "Whether to create a target for all source files (for Visual Studio / XCode development)" OFF)
 option(COLMAPKIT_FRAMEWORK_ENABLED "Whether to build the Apple ColmapKit.framework target" OFF)
+# COLMAPKIT_ENABLED is declared after project(), as its default depends on the
+# target platform.
 
 # Experimental
 option(CASPAR_ENABLED "Whether to enable CASPAR-accelerated bundle adjustment" OFF)
@@ -81,6 +83,18 @@ if(APPLE AND METAL_ENABLED)
     project(COLMAP LANGUAGES C CXX OBJCXX)
 else()
     project(COLMAP LANGUAGES C CXX)
+endif()
+
+# ColmapKit is the C API behind the Apple frameworks. It needs libjpeg, which
+# COLMAP itself does not, so other platforms only build it on request.
+if(APPLE)
+    set(COLMAPKIT_ENABLED_DEFAULT ON)
+else()
+    set(COLMAPKIT_ENABLED_DEFAULT OFF)
+endif()
+option(COLMAPKIT_ENABLED "Whether to build the ColmapKit C API" ${COLMAPKIT_ENABLED_DEFAULT})
+if(COLMAPKIT_FRAMEWORK_ENABLED AND NOT COLMAPKIT_ENABLED)
+    message(FATAL_ERROR "COLMAPKIT_FRAMEWORK_ENABLED requires COLMAPKIT_ENABLED")
 endif()
 
 set(COLMAP_VERSION "4.3.0.dev0")
@@ -312,7 +326,9 @@ endif()
 
 COLMAP_ADD_SOURCE_DIR(src/colmap/calibration CALIBRATION_SRCS *.h *.cc)
 COLMAP_ADD_SOURCE_DIR(src/colmap/controllers CONTROLLERS_SRCS *.h *.cc)
-COLMAP_ADD_SOURCE_DIR(src/colmap/colmapkit COLMAPKIT_SRCS *.h *.cc)
+if(COLMAPKIT_ENABLED)
+    COLMAP_ADD_SOURCE_DIR(src/colmap/colmapkit COLMAPKIT_SRCS *.h *.cc)
+endif()
 COLMAP_ADD_SOURCE_DIR(src/colmap/estimators ESTIMATORS_SRCS *.h *.cc)
 COLMAP_ADD_SOURCE_DIR(src/colmap/estimators/cost_functions ESTIMATORS_COST_FUNCTIONS_SRCS *.h *.cc)
 COLMAP_ADD_SOURCE_DIR(src/colmap/estimators/solvers ESTIMATORS_SOLVERS_SRCS *.h *.cc)
@@ -437,7 +453,6 @@ set(COLMAP_EXPORT_LIBS
     # Internal.
     colmap_calibration
     colmap_controllers
-    colmap_colmapkit
     colmap_estimators
     colmap_estimators_cost_functions
     colmap_estimators_solvers
@@ -488,6 +503,9 @@ if(GPU_ENABLED)
     list(APPEND COLMAP_EXPORT_LIBS
          colmap_sift_gpu
     )
+endif()
+if(COLMAPKIT_ENABLED)
+    list(APPEND COLMAP_EXPORT_LIBS colmap_colmapkit)
 endif()
 if(SIFT_METAL_ENABLED)
     list(APPEND COLMAP_EXPORT_LIBS

@@ -3,8 +3,6 @@
 
 set(FOLDER_NAME "colmapkit")
 
-find_package(JPEG REQUIRED)
-
 set(COLMAPKIT_PUBLIC_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/colmapkit.h")
 set(COLMAPKIT_SOURCE_REVISION "" CACHE STRING
     "Exact source identity embedded in ColmapKit runtime evidence")
