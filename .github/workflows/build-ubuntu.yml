@@ -13,6 +13,10 @@ on:
     types: [ opened, synchronize, reopened ]
   release:
     types: [ published, edited ]
+  schedule:
+    # GitHub deletes caches that no run has used for 7 days, and a build without
+    # them takes hours. Run often enough to keep them.
+    - cron: "23 4 * * 1,4"
 
 jobs:
   build:
@@ -264,6 +268,7 @@ jobs:
           fi
 
       - name: Configure and build
+        id: build
         run: |
           set -x
           cmake --version
@@ -367,6 +372,7 @@ jobs:
           thresholds: '75 90'
 
       - name: Cleanup compiler cache
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         run: |
           set -x
           ccache --cleanup
@@ -380,6 +386,7 @@ jobs:
           echo "Number of ctcache files after: $(find $CTCACHE_DIR | wc -l)"
 
       - name: Save compiler cache
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         uses: ./.github/actions/compiler-cache
         with:
           mode: save

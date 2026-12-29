@@ -79,7 +79,7 @@ runs:
         path: ${{ inputs.path }}
 
     - name: Compact ccache (Linux/macOS)
-      if: ${{ success() && inputs.mode == 'save' && runner.os != 'Windows' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'release') && inputs.cache-hit != 'true' && inputs.ccache-dir != '' }}
+      if: ${{ success() && inputs.mode == 'save' && runner.os != 'Windows' && (github.ref == 'refs/heads/main' || github.event_name == 'release') && inputs.cache-hit != 'true' && inputs.ccache-dir != '' }}
       shell: bash
       run: |
         set -euo pipefail
@@ -106,7 +106,7 @@ runs:
         "${ccache}" --show-stats --verbose
 
     - name: Compact ccache (Windows)
-      if: ${{ success() && inputs.mode == 'save' && runner.os == 'Windows' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'release') && inputs.cache-hit != 'true' && inputs.ccache-dir != '' }}
+      if: ${{ success() && inputs.mode == 'save' && runner.os == 'Windows' && (github.ref == 'refs/heads/main' || github.event_name == 'release') && inputs.cache-hit != 'true' && inputs.ccache-dir != '' }}
       shell: pwsh
       run: |
         $ErrorActionPreference = "Stop"
@@ -138,14 +138,17 @@ runs:
         if ($LASTEXITCODE -ne 0) { throw "ccache stats failed" }
 
     - name: Save compiler cache
-      if: ${{ success() && inputs.mode == 'save' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'release') && inputs.cache-hit != 'true' }}
+      if: ${{ success() && inputs.mode == 'save' && (github.ref == 'refs/heads/main' || github.event_name == 'release') && inputs.cache-hit != 'true' }}
       uses: actions/cache/save@v6
       with:
-        key: ${{ inputs.key }}
+        # A failed build still leaves most objects reusable, so keep them, but
+        # under another key: entries are immutable, and a complete cache from a
+        # later run on the same day must still be able to use the daily key.
+        key: ${{ inputs.key }}${{ job.status != 'success' && format('-partial-{0}-{1}', github.run_id, github.run_attempt) || '' }}
         path: ${{ inputs.path }}
 
     - name: Prune superseded compiler caches
-      if: ${{ success() && inputs.mode == 'save' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'release') && inputs.cache-hit != 'true' }}
+      if: ${{ success() && inputs.mode == 'save' && (github.ref == 'refs/heads/main' || github.event_name == 'release') && inputs.cache-hit != 'true' }}
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}

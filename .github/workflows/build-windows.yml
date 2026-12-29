@@ -6,14 +6,18 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
+  # Pushes to main do not build Windows: the "full-ci" label and the schedule do.
   push:
     branches:
-      - main
       - release/*
   pull_request:
     types: [ opened, synchronize, reopened, labeled ]
   release:
     types: [ published, edited ]
+  schedule:
+    # GitHub deletes caches that no run has used for 7 days, and a build without
+    # them takes hours. Run often enough to keep them.
+    - cron: "23 4 * * 1,4"
 
 jobs:
   build:
@@ -169,6 +173,7 @@ jobs:
           ninjaVersion: "1.13.2"
 
       - name: Configure and build
+        id: build
         shell: pwsh
         run: |
           ./scripts/shell/enter_vs_dev_shell.ps1
@@ -266,12 +271,14 @@ jobs:
           path: build/install
 
       - name: Cleanup compiler cache
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         shell: pwsh
         run: |
           ccache --cleanup
           ccache --show-stats --verbose
 
       - name: Save compiler cache
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         uses: ./.github/actions/compiler-cache
         with:
           mode: save
