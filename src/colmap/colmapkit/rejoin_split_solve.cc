@@ -6,9 +6,11 @@
 #include "colmap/estimators/alignment.h"
 #include "colmap/estimators/view_graph_calibration.h"
 #include "colmap/scene/database.h"
+#include "colmap/sfm/observation_manager.h"
 #include "colmap/util/logging.h"
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <string>
 #include <system_error>
@@ -20,6 +22,8 @@ namespace {
 
 constexpr double kMinCompleteRatio = 0.95;
 constexpr size_t kMinClusterImages = 10;
+// What the incremental mapper needs to place an image.
+constexpr int kMinImagePoints = 30;
 constexpr double kMaxRotationErrorDeg = 5.0;
 // Relative to the size of the camera layout.
 constexpr double kMaxCenterError = 0.02;
@@ -58,6 +62,18 @@ struct TemporaryDatabase {
 };
 
 }  // namespace
+
+void RemoveWeakImages(Reconstruction& model) {
+  ObservationManager observations(model);
+  constexpr double kAnyCamera = std::numeric_limits<double>::infinity();
+  for (const frame_t frame_id : observations.FindFramesToFilter(
+           /*min_focal_length_ratio=*/0,
+           /*max_focal_length_ratio=*/kAnyCamera,
+           /*max_extra_param=*/kAnyCamera,
+           /*min_num_observations=*/kMinImagePoints)) {
+    observations.DeRegisterFrame(frame_id);
+  }
+}
 
 bool HaveSameCameraLayout(const Reconstruction& model,
                           const Reconstruction& reference) {
@@ -120,6 +136,9 @@ size_t RejoinSplitSolve(const std::filesystem::path& database_path,
     pipeline.SetCheckIfStoppedFunc(check_if_stopped);
     pipeline.Run();
   }
+  for (size_t i = 0; i < joined->Size(); ++i) {
+    RemoveWeakImages(*joined->Get(i));
+  }
   if (check_if_stopped()) {
     return 0;
   }
@@ -150,7 +169,9 @@ size_t RejoinSplitSolve(const std::filesystem::path& database_path,
 
   manager->Clear();
   for (size_t i = 0; i < joined->Size(); ++i) {
-    manager->Get(manager->Add()) = joined->Get(i);
+    if (joined->Get(i)->NumRegImages() > 0) {
+      manager->Get(manager->Add()) = joined->Get(i);
+    }
   }
   return num_clusters;
 }

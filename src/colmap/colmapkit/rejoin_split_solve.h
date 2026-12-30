@@ -31,6 +31,11 @@ size_t RejoinSplitSolve(const std::filesystem::path& database_path,
                         const std::function<void()>& on_start,
                         const std::function<bool()>& check_if_stopped);
 
+// Removes images with too few points to have a known position. The global
+// mapper keeps them, sometimes far outside the scene, which would also make the
+// scene look too large for HaveSameCameraLayout to notice any error.
+void RemoveWeakImages(Reconstruction& model);
+
 // Whether both models describe the same camera layout for the images that they
 // share, up to a similarity transform.
 bool HaveSameCameraLayout(const Reconstruction& model,
