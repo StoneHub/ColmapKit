@@ -263,7 +263,7 @@ TEST_F(SparseReconstructionInputsTest, MatchesOnlyTheImportedPairs) {
 
   ASSERT_EQ(Run(), COLMAPKIT_STATUS_OK) << result_.message;
   EXPECT_EQ(VerifiedPairs(), expected);
-  EXPECT_EQ(result_.sparse_reconstruction_abi_version, 3u);
+  EXPECT_EQ(result_.sparse_reconstruction_abi_version, 4u);
   EXPECT_EQ(result_.verified_image_pairs, expected.size());
   EXPECT_EQ(result_.registered_images, kNumImages);
   ASSERT_FALSE(progress.empty());

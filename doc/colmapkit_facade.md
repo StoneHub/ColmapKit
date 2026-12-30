@@ -118,6 +118,22 @@ writes them, so it can safely delete older ones.
 The result adds `verified_image_pairs`, `imported_position_priors`, and
 `seeded_images`. The same numbers are in the evidence JSON.
 
+### Rejoining a split solve (ABI version 4)
+
+Incremental mapping cannot cross a stretch where the camera only turns, so one
+scene can end up in several models. With `rejoin_split_solve` set, a solve whose
+largest model lacks more than 5% of the images is mapped again with the global
+mapper, from the same verified matches. That result replaces the first one only
+if its largest model holds more images and every incremental model of at least
+10 images agrees with it: after a similarity alignment, at most 2% of the shared
+cameras may differ by more than 5 degrees or 2% of the scene size. Otherwise, or
+if the global mapper fails, the incremental result is kept.
+
+View graph calibration changes cameras and two-view geometries, so this step
+works on a temporary copy of the database next to the original and needs that
+much free disk space. `rejoined_models` in the result counts the models that
+were replaced. The option is ignored together with `initial_pose_path`.
+
 ### Sparse-model post-processing
 
 The synchronous sparse-model post-processing surface is:

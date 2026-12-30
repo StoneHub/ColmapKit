@@ -167,6 +167,14 @@ typedef struct ColmapKitSparseReconstructionConfig {
   // world frame of the listed poses.
   const char* snapshot_path;
   int snapshot_frames_freq;
+  // Sparse reconstruction ABI version 4. Ignored for callers whose struct_size
+  // ends at snapshot_frames_freq.
+  //
+  // When nonzero and the largest model lacks more than 5% of the images, maps
+  // the scene again with the global mapper and keeps that result if it places
+  // more images together without contradicting the first one. Ignored together
+  // with initial_pose_path.
+  uint64_t rejoin_split_solve;
 } ColmapKitSparseReconstructionConfig;
 
 typedef struct ColmapKitSparseReconstructionResult {
@@ -216,6 +224,10 @@ typedef struct ColmapKitSparseReconstructionResult {
   uint64_t imported_position_priors;
   // Images whose pose in initial_pose_path started the reconstruction.
   uint64_t seeded_images;
+  // Sparse reconstruction ABI version 4.
+  // Models of at least 10 images that the global mapper replaced because of
+  // rejoin_split_solve. Zero if the incremental result was kept.
+  uint64_t rejoined_models;
 } ColmapKitSparseReconstructionResult;
 
 typedef struct ColmapKitPointFilteringConfig {

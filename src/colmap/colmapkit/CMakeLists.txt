@@ -32,6 +32,7 @@ COLMAP_ADD_LIBRARY(
         colmapkit.h colmapkit.cc colmapkit_v2.cc frame_feature_extraction.cc
         frame_feature_extraction_internal.h frame_feature_import.cc
         model_postprocessing.cc named_values.h named_values.cc
+        rejoin_split_solve.h rejoin_split_solve.cc
         rough_pose_seed.h rough_pose_seed.cc
     PUBLIC_LINK_LIBS
         ${COLMAPKIT_PUBLIC_LINK_LIBS}
@@ -56,6 +57,7 @@ if(COLMAPKIT_FRAMEWORK_ENABLED)
         frame_feature_import.cc
         model_postprocessing.cc
         named_values.cc
+        rejoin_split_solve.cc
         rough_pose_seed.cc
         ${COLMAPKIT_PUBLIC_HEADER}
     )
@@ -137,6 +139,14 @@ COLMAP_ADD_TEST(
     NAME named_values_test
     SRCS
         named_values_test.cc
+    LINK_LIBS
+        colmap_colmapkit
+)
+
+COLMAP_ADD_TEST(
+    NAME rejoin_split_solve_test
+    SRCS
+        rejoin_split_solve_test.cc
     LINK_LIBS
         colmap_colmapkit
 )
