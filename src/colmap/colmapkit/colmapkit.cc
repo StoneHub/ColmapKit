@@ -30,6 +30,7 @@
 #include "colmap/colmapkit/colmapkit.h"
 
 #include "colmap/colmapkit/named_values.h"
+#include "colmap/colmapkit/rejoin_split_solve.h"
 #include "colmap/colmapkit/rough_pose_seed.h"
 #include "colmap/colmapkit/sparse_export_internal.h"
 #include "colmap/controllers/feature_extraction.h"
@@ -104,6 +105,15 @@ constexpr size_t kV2ResultSize =
 static_assert(kV2ConfigSize == 168,
               "Released sparse reconstruction config ABI size changed.");
 static_assert(kV2ResultSize == 1376,
+              "Released sparse reconstruction result ABI size changed.");
+// ABI version 3 ends where the fields of version 4 begin.
+constexpr size_t kV3ConfigSize =
+    offsetof(ColmapKitSparseReconstructionConfig, rejoin_split_solve);
+constexpr size_t kV3ResultSize =
+    offsetof(ColmapKitSparseReconstructionResult, rejoined_models);
+static_assert(kV3ConfigSize == 216,
+              "Released sparse reconstruction config ABI size changed.");
+static_assert(kV3ResultSize == 1400,
               "Released sparse reconstruction result ABI size changed.");
 constexpr auto kProgressEmissionInterval = std::chrono::milliseconds(250);
 constexpr auto kThreadPollInterval = std::chrono::milliseconds(25);
@@ -396,6 +406,9 @@ void CopyResultToCaller(const ColmapKitSparseReconstructionResult& source,
 uint32_t SparseConfigABIVersion(
     const ColmapKitSparseReconstructionConfig& config) {
   if (config.struct_size >= sizeof(config)) {
+    return 4;
+  }
+  if (config.struct_size >= kV3ConfigSize) {
     return 3;
   }
   return config.struct_size >= kV2ConfigSize ? 2 : 1;
@@ -411,13 +424,15 @@ bool UsesExtendedSparseConfig(
 bool HasPartialSparseConfig(const ColmapKitSparseReconstructionConfig& config) {
   return config.struct_size > kLegacyConfigSize &&
          config.struct_size < sizeof(config) &&
-         config.struct_size != kV2ConfigSize;
+         config.struct_size != kV2ConfigSize &&
+         config.struct_size != kV3ConfigSize;
 }
 
 bool HasPartialSparseResult(const ColmapKitSparseReconstructionResult& result) {
   return result.struct_size > kLegacyResultSize &&
          result.struct_size < sizeof(result) &&
-         result.struct_size != kV2ResultSize;
+         result.struct_size != kV2ResultSize &&
+         result.struct_size != kV3ResultSize;
 }
 
 uint64_t CurrentResidentMemoryBytes() {
@@ -660,6 +675,7 @@ void WriteRuntimeEvidence(const ColmapKitSparseReconstructionConfig& config,
          << ", \"verifiedImagePairs\": " << result.verified_image_pairs
          << ", \"importedPositionPriors\": " << result.imported_position_priors
          << ", \"seededImages\": " << result.seeded_images
+         << ", \"rejoinedModels\": " << result.rejoined_models
          << ", \"meanReprojectionError\": " << result.mean_reprojection_error
          << "},\n"
          << "  \"strict\": {\"noFallbackSatisfied\": "
@@ -1654,6 +1670,40 @@ ColmapKitStatus RunSparseReconstructionImpl(
       UpdateRegisteredImageIds(*reconstruction_manager, &registered_image_ids));
   mapping_progress.Set(max_registered_images, num_mapping_images);
   mapping_emitter.Finish("Incremental mapping complete");
+
+  if (initial_poses.empty() &&
+      COLMAPKIT_CONFIG_HAS_FIELD(config, rejoin_split_solve) &&
+      config.rejoin_split_solve != 0) {
+    ScopedSeconds mapping_timer(&result->mapping_bundle_adjustment_seconds);
+    const size_t num_incremental_models = reconstruction_manager->Size();
+    try {
+      result->rejoined_models = colmap::internal::RejoinSplitSolve(
+          database_path,
+          *mapper_options,
+          num_mapping_images,
+          reconstruction_manager.get(),
+          [&]() {
+            EmitProgress(config,
+                         COLMAPKIT_PROGRESS_STAGE_MAPPING,
+                         "Joining photo clusters");
+          },
+          [cancellation]() {
+            return cancellation != nullptr &&
+                   cancellation->IsCancellationRequested();
+          });
+    } catch (const std::exception& error) {
+      // The incremental result is complete, so a failed attempt to improve it
+      // must not fail the solve.
+      LOG(WARNING) << "Could not rejoin the split solve: " << error.what();
+    }
+    ThrowIfCancelled(cancellation);
+    // The incremental mapper already wrote its models. The export overwrites
+    // the first ones.
+    for (size_t i = reconstruction_manager->Size(); i < num_incremental_models;
+         ++i) {
+      std::filesystem::remove_all(output_path / std::to_string(i));
+    }
+  }
 
   std::vector<size_t> order;
   {

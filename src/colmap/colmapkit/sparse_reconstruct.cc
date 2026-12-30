@@ -38,6 +38,7 @@ void PrintUsage(const char* argv0) {
       << " [--matching_num_threads N]"
       << " [--mapper_num_threads N]"
       << " [--mapper_random_seed N]"
+      << " [--rejoin_split_solve 0|1]"
       << " [--use_metal_matching 0|1]"
       << " [--use_metal_sift 0|1]"
       << " [--require_metal_matching 0|1]"
@@ -180,6 +181,7 @@ int main(int argc, char** argv) {
     config.sequential_overlap = OptionalInt(args, "sequential_overlap", 10);
     config.mapper_min_num_matches =
         OptionalInt(args, "mapper_min_num_matches", -1);
+    config.rejoin_split_solve = OptionalInt(args, "rejoin_split_solve", 0);
     config.mapper_min_model_size =
         OptionalInt(args, "mapper_min_model_size", -1);
     config.mapper_random_seed = OptionalInt(args, "mapper_random_seed", 0);
@@ -246,6 +248,7 @@ int main(int argc, char** argv) {
           << " verified_image_pairs=" << result.verified_image_pairs
           << " imported_position_priors=" << result.imported_position_priors
           << " seeded_images=" << result.seeded_images
+          << " rejoined_models=" << result.rejoined_models
           << " total_seconds=" << result.total_seconds
           << " peak_resident_bytes=" << result.peak_resident_memory_bytes
           << '\n';
