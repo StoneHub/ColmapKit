@@ -91,6 +91,21 @@ TEST_F(RejoinSplitSolveTest, LeavesACompleteSolveAlone) {
   EXPECT_EQ(manager_.Get(0), model);
 }
 
+TEST_F(RejoinSplitSolveTest, RemovesImagesWithAlmostNoPoints) {
+  const image_t weak_image_id = *truth_.RegImageIds().begin();
+  Image& weak_image = truth_.Image(weak_image_id);
+  for (point2D_t idx = 0;
+       idx < weak_image.NumPoints2D() && weak_image.NumPoints3D() > 3;
+       ++idx) {
+    if (weak_image.Point2D(idx).HasPoint3D()) {
+      truth_.DeleteObservation(weak_image_id, idx);
+    }
+  }
+  RemoveWeakImages(truth_);
+  EXPECT_EQ(truth_.NumRegImages(), 23);
+  EXPECT_FALSE(weak_image.HasPose());
+}
+
 }  // namespace
 }  // namespace internal
 }  // namespace colmap
