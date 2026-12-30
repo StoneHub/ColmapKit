@@ -31,6 +31,7 @@
 
 #include "colmap/colmapkit/named_values.h"
 #include "colmap/colmapkit/rough_pose_seed.h"
+#include "colmap/colmapkit/sparse_export_internal.h"
 #include "colmap/controllers/feature_extraction.h"
 #include "colmap/controllers/feature_matching.h"
 #include "colmap/controllers/image_reader.h"
@@ -1265,17 +1266,23 @@ void CreateParentDirIfNeeded(const std::filesystem::path& path) {
   }
 }
 
+}  // namespace
+
+namespace colmap::colmapkit {
+
 void WriteSparseText(const colmap::ReconstructionManager& manager,
+                     const std::vector<size_t>& order,
                      const std::filesystem::path& sparse_text_path) {
   CreateDirIfNotExists(sparse_text_path, true);
   for (size_t i = 0; i < manager.Size(); ++i) {
     const auto component_path = sparse_text_path / std::to_string(i);
     CreateDirIfNotExists(component_path, true);
-    manager.Get(i)->WriteText(component_path);
+    manager.Get(order[i])->WriteText(component_path);
   }
 }
 
 void FillResultMetrics(const colmap::ReconstructionManager& manager,
+                       const std::vector<size_t>& order,
                        ColmapKitSparseReconstructionResult* result) {
   if (result == nullptr) {
     return;
@@ -1287,7 +1294,7 @@ void FillResultMetrics(const colmap::ReconstructionManager& manager,
   size_t largest_num_points = 0;
 
   for (size_t i = 0; i < manager.Size(); ++i) {
-    const auto& reconstruction = *manager.Get(i);
+    const auto& reconstruction = *manager.Get(order[i]);
     const size_t num_reg_images = reconstruction.NumRegImages();
     const size_t num_points = reconstruction.NumPoints3D();
     if (num_reg_images > largest_num_reg_images ||
@@ -1304,13 +1311,17 @@ void FillResultMetrics(const colmap::ReconstructionManager& manager,
     return;
   }
 
-  const auto& reconstruction = *manager.Get(largest_model_index);
+  const auto& reconstruction = *manager.Get(order[largest_model_index]);
   result->registered_images = reconstruction.NumRegImages();
   result->sparse_points = reconstruction.NumPoints3D();
   result->observations = reconstruction.ComputeNumObservations();
   result->mean_reprojection_error =
       reconstruction.ComputeMeanReprojectionError();
 }
+
+}  // namespace colmap::colmapkit
+
+namespace {
 
 size_t UpdateRegisteredImageIds(
     const colmap::ReconstructionManager& manager,
@@ -1644,21 +1655,23 @@ ColmapKitStatus RunSparseReconstructionImpl(
   mapping_progress.Set(max_registered_images, num_mapping_images);
   mapping_emitter.Finish("Incremental mapping complete");
 
+  std::vector<size_t> order;
   {
     ScopedSeconds export_timer(&result->export_seconds);
-    reconstruction_manager->Write(output_path);
+    order = reconstruction_manager->WriteWithOrder(output_path);
 
     if (config.write_sparse_text != 0) {
       EmitProgress(config,
                    COLMAPKIT_PROGRESS_STAGE_SPARSE_TEXT_EXPORT,
                    "Writing COLMAP sparse text output");
       ThrowIfCancelled(cancellation);
-      WriteSparseText(*reconstruction_manager, sparse_text_path);
+      colmap::colmapkit::WriteSparseText(
+          *reconstruction_manager, order, sparse_text_path);
     }
   }
   ThrowIfCancelled(cancellation);
 
-  FillResultMetrics(*reconstruction_manager, result);
+  colmap::colmapkit::FillResultMetrics(*reconstruction_manager, order, result);
   result->status = COLMAPKIT_STATUS_OK;
   CopyMessage(SummaryMessage(*result), result);
   EmitProgress(config,

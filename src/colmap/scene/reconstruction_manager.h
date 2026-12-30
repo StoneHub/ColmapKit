@@ -33,6 +33,9 @@ class ReconstructionManager {
   // Write all managed reconstructions into sub-folders "0", "1", "2", ...
   void Write(const std::filesystem::path& path) const;
 
+  // As Write, returning the manager index for each directory, including ties.
+  std::vector<size_t> WriteWithOrder(const std::filesystem::path& path) const;
+
  private:
   std::vector<std::shared_ptr<Reconstruction>> reconstructions_;
 };
