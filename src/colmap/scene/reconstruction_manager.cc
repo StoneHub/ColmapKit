@@ -37,6 +37,11 @@ size_t ReconstructionManager::Read(const std::filesystem::path& path) {
 }
 
 void ReconstructionManager::Write(const std::filesystem::path& path) const {
+  WriteWithOrder(path);
+}
+
+std::vector<size_t> ReconstructionManager::WriteWithOrder(
+    const std::filesystem::path& path) const {
   std::vector<std::pair<size_t, size_t>> recon_sizes(reconstructions_.size());
   for (size_t i = 0; i < reconstructions_.size(); ++i) {
     recon_sizes[i] = std::make_pair(i, reconstructions_[i]->NumPoints3D());
@@ -48,11 +53,15 @@ void ReconstructionManager::Write(const std::filesystem::path& path) const {
               return first.second > second.second;
             });
 
+  std::vector<size_t> order;
+  order.reserve(Size());
   for (size_t i = 0; i < reconstructions_.size(); ++i) {
     const auto reconstruction_path = path / std::to_string(i);
     CreateDirIfNotExists(reconstruction_path);
     reconstructions_[recon_sizes[i].first]->Write(reconstruction_path);
+    order.push_back(recon_sizes[i].first);
   }
+  return order;
 }
 
 }  // namespace colmap

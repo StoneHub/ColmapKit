@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "colmap/colmapkit/colmapkit.h"
+#include "colmap/colmapkit/sparse_export_internal.h"
 #include "colmap/geometry/gps.h"
 #include "colmap/geometry/pose.h"
 #include "colmap/math/math.h"
@@ -31,6 +32,48 @@ constexpr size_t kV2ConfigSize =
     offsetof(ColmapKitSparseReconstructionConfig, match_list_path);
 constexpr size_t kV2ResultSize =
     offsetof(ColmapKitSparseReconstructionResult, verified_image_pairs);
+
+TEST(SparseExport, DirectoryIndicesAgreeAcrossFormatsAndMetrics) {
+  const auto root = CreateTestDir();
+  ReconstructionManager manager;
+  SyntheticDatasetOptions options;
+  options.num_rigs = 1;
+  options.num_cameras_per_rig = 1;
+  for (const int frames : {3, 8, 4}) {
+    options.num_frames_per_rig = frames;
+    options.num_points3D = frames == 8 ? 200 : 100;
+    SynthesizeDataset(options, manager.Get(manager.Add()).get());
+  }
+
+  const auto order = manager.WriteWithOrder(root);
+  colmapkit::WriteSparseText(manager, order, root / "text");
+  ColmapKitSparseReconstructionResult result{};
+  colmapkit::FillResultMetrics(manager, order, &result);
+  EXPECT_EQ(result.largest_model_index, 0);
+  EXPECT_EQ(result.registered_images, 8);
+  EXPECT_EQ(result.sparse_points, 200);
+  for (size_t i = 0; i < manager.Size(); ++i) {
+    Reconstruction binary, text;
+    binary.ReadBinary(root / std::to_string(i));
+    text.ReadText(root / "text" / std::to_string(i));
+    EXPECT_EQ(binary.NumRegImages(), text.NumRegImages());
+    EXPECT_EQ(binary.NumPoints3D(), text.NumPoints3D());
+    if (i == 0) {
+      EXPECT_EQ(binary.NumRegImages(), 8);
+    }
+  }
+  // Most photos need not mean most points. Metrics still name the folder
+  // containing the reported images, not necessarily folder zero.
+  options.num_frames_per_rig = 9;
+  options.num_points3D = 50;
+  SynthesizeDataset(options, manager.Get(manager.Add()).get());
+  const auto updated_order = manager.WriteWithOrder(root);
+  colmapkit::FillResultMetrics(manager, updated_order, &result);
+  EXPECT_EQ(result.largest_model_index, 3);
+  EXPECT_EQ(result.registered_images, 9);
+  EXPECT_EQ(result.sparse_points, 50);
+  std::filesystem::remove_all(root);
+}
 
 // A database with features but without matches, plus blank images of the same
 // names, so that a run starts at matching.
