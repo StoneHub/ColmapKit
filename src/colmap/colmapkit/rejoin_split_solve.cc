@@ -77,16 +77,6 @@ void RemoveWeakImages(Reconstruction& model) {
 
 bool HaveSameCameraLayout(const Reconstruction& model,
                           const Reconstruction& reference) {
-  Sim3d reference_from_model;
-  if (!AlignReconstructionsViaReprojections(model,
-                                            reference,
-                                            /*min_inlier_observations=*/0.3,
-                                            /*max_reproj_error=*/8.0,
-                                            &reference_from_model)) {
-    return false;
-  }
-  const std::vector<ImageAlignmentError> errors =
-      ComputeImageAlignmentError(model, reference, reference_from_model);
   const double max_center_error =
       kMaxCenterError * reference
                             .ComputeBoundingBox(/*min_percentile=*/0,
@@ -94,6 +84,20 @@ bool HaveSameCameraLayout(const Reconstruction& model,
                                                 /*use_images=*/true)
                             .diagonal()
                             .norm();
+  // Points reproject elsewhere if the models disagree about the lens, even if
+  // the cameras are in the same places.
+  Sim3d reference_from_model;
+  if (!AlignReconstructionsViaReprojections(model,
+                                            reference,
+                                            /*min_inlier_observations=*/0.3,
+                                            /*max_reproj_error=*/8.0,
+                                            &reference_from_model) &&
+      !AlignReconstructionsViaProjCenters(
+          model, reference, max_center_error, &reference_from_model)) {
+    return false;
+  }
+  const std::vector<ImageAlignmentError> errors =
+      ComputeImageAlignmentError(model, reference, reference_from_model);
   const size_t num_disagreeing = std::count_if(
       errors.begin(), errors.end(), [&](const ImageAlignmentError& error) {
         return error.rotation_error_deg > kMaxRotationErrorDeg ||

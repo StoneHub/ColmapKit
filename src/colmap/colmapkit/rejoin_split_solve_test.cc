@@ -83,6 +83,15 @@ TEST_F(RejoinSplitSolveTest, KeepsClustersThatDisagree) {
   EXPECT_EQ(manager_.Get(0)->NumRegImages(), 14);
 }
 
+TEST_F(RejoinSplitSolveTest, ReplacesClusterWithAnotherLensEstimate) {
+  for (const auto& [camera_id, _] : truth_.Cameras()) {
+    Camera& camera = manager_.Get(1)->Camera(camera_id);
+    camera.SetFocalLength(0.93 * camera.MeanFocalLength());
+  }
+  EXPECT_EQ(Rejoin(), 2);
+  EXPECT_EQ(manager_.Get(0)->NumRegImages(), 24);
+}
+
 TEST_F(RejoinSplitSolveTest, LeavesACompleteSolveAlone) {
   manager_.Clear();
   AddModel(0, 24);
